@@ -525,7 +525,8 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                                 val finished = done.incrementAndGet()
                                 val now = System.currentTimeMillis()
                                 val last = lastProgressAt.get()
-                                if (now - last >= AUTO_CHANGE_PROGRESS_INTERVAL_MS &&
+                                if (currentCoroutineContext().isActive &&
+                                    now - last >= AUTO_CHANGE_PROGRESS_INTERVAL_MS &&
                                     lastProgressAt.compareAndSet(last, now)
                                 ) {
                                     ReadBook.upMsg(
