@@ -596,9 +596,35 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             bookChapter = chapter,
             nextChapterUrl = toc.getOrNull(chapter.index + 1)?.url
         )
-        val trimmed = content.trim()
-        if (trimmed.isEmpty() || trimmed.startsWith("获取正文失败")) return null
+        if (!isReadableContent(content)) return null
         return book to toc
+    }
+
+    private fun isReadableContent(content: String): Boolean {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("获取正文失败") ||
+            trimmed.startsWith("加载正文失败") ||
+            trimmed.startsWith("正文获取失败")
+        ) {
+            return false
+        }
+        val compact = trimmed.filterNot { it.isWhitespace() }
+        if (compact.length < 100) return false
+        if (compact.count { it.isLetterOrDigit() } < 80) return false
+        if (compact.length < 400) {
+            val placeholders = listOf(
+                "本书已经下架", "本书已下架", "该书已下架", "书籍已下架",
+                "章节已下架", "章节内容已下架", "本站已下架",
+                "内容已被删除", "章节已被删除", "内容不存在", "章节不存在",
+                "请登录后使用", "请登录后阅读", "登录后即可阅读",
+                "请购买本章", "购买后阅读", "购买本章", "解锁本章", "订阅本章",
+                "VIP章节", "付费章节", "正在手打中", "内容更新中", "请稍后重试",
+                "章节错误", "举报章节"
+            )
+            if (placeholders.any { compact.contains(it, ignoreCase = true) }) return false
+        }
+        return true
     }
 
     fun openChapter(index: Int, durChapterPos: Int = 0, success: (() -> Unit)? = null) {
