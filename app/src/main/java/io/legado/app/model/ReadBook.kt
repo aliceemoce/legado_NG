@@ -79,6 +79,8 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     var callBack: CallBack? = null
+    @Volatile
+    var contentLoadFailedListener: ((Book, BookChapter) -> Unit)? = null
     var inBookshelf = false
     var chapterSize = 0
     var simulatedChapterSize = 0
@@ -1089,6 +1091,14 @@ object ReadBook : CoroutineScope by MainScope() {
         loadingChapters.remove(index)
     }
 
+    private fun notifyContentLoadFailed(book: Book, chapter: BookChapter, content: String) {
+        if (book.isLocal || chapter.index != durChapterIndex) return
+        val text = content.trimStart()
+        if (text.startsWith("获取正文失败") || text.startsWith("加载正文失败")) {
+            contentLoadFailedListener?.invoke(book, chapter)
+        }
+    }
+
     /**
      * 内容加载完成
      */
@@ -1109,6 +1119,7 @@ object ReadBook : CoroutineScope by MainScope() {
             completeChapterLoad(book, generation, chapter.index, CancellationException("Reader changed"))
             return
         }
+        notifyContentLoadFailed(book, chapter, content)
         chapterLoadingJobs[chapter.index]?.cancel()
         val job = Coroutine.async(this, start = CoroutineStart.LAZY) {
             val startup = if (book.isEpub) io.legado.app.ui.book.read.epub.EpubStartupTiming("content-prepare-${chapter.index}") else null
@@ -1252,6 +1263,7 @@ object ReadBook : CoroutineScope by MainScope() {
         if (chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
             return
         }
+        notifyContentLoadFailed(book, chapter, content)
         kotlin.runCatching {
             val textChapter = prepareTextChapter(book, chapter, content, generation)
             when (val offset = chapter.index - durChapterIndex) {

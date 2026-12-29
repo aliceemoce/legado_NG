@@ -14,6 +14,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
+import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
@@ -25,6 +26,7 @@ import io.legado.app.help.book.getBookSource
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalModified
+import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.help.book.withChapterCachePublication
@@ -47,11 +49,14 @@ import io.legado.app.utils.mapParallelSafe
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toStringArray
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
@@ -59,10 +64,17 @@ import kotlinx.coroutines.flow.onEmpty
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+private const val AUTO_CHANGE_TIMEOUT_MS = 180_000L
+private const val AUTO_CHANGE_PROGRESS_INTERVAL_MS = 2_000L
+private const val MAX_AUTO_CHANGE_ATTEMPTS = 3
 
 /**
  * 阅读界面数据处理
@@ -77,6 +89,14 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     var searchResultList: List<SearchResult>? = null
     var searchResultIndex: Int = 0
     private var changeSourceCoroutine: Coroutine<*>? = null
+    private var autoChangeCoroutine: Coroutine<*>? = null
+    private val autoChangeLock = Any()
+    private var autoChangeBookKey: String? = null
+    private val autoChangeFailedOrigins = mutableSetOf<String>()
+    private var autoChangeAttemptCount = 0
+    private val contentLoadFailedHandler: (Book, BookChapter) -> Unit = { book, chapter ->
+        onContentLoadFailed(book, chapter)
+    }
     private var enterReplaceRuleResetBookUrl: String? = null
     private var enterReplaceRuleResetScheduled = false
     private var enterReplaceRuleResetDone = false
@@ -156,12 +176,14 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         } else {
             ReadBook.resetData(book)
         }
+        prepareAutoChangeForBook(book)
         if (!applyBookReadConfig(book, reloadContent = isSameBook)) return
         startup?.mark("reader-bound")
         prepareReplaceRuleResetOnEnter(book)
         isInitFinish = true
         if (onBookBound != null) withContext(Dispatchers.Main) { onBookBound(book.bookUrl) }
         if (!book.isLocal && book.tocUrl.isEmpty() && !loadBookInfo(book)) {
+            if (book.isOnLineTxt) autoChangeSource(book.name, book.author, book)
             return
         }
         if (book.isLocal && !checkLocalBookFileExist(book)) {
@@ -169,6 +191,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         }
         startup?.mark("file-check-ready")
         if ((ReadBook.chapterSize == 0 || book.isLocalModified()) && !loadChapterListAwait(book)) {
+            if (book.isOnLineTxt) autoChangeSource(book.name, book.author, book)
             return
         }
         startup?.mark("chapter-list-ready")
@@ -197,9 +220,23 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             }
         }
         if (!book.isLocal && ReadBook.bookSource == null) {
-            autoChangeSource(book.name, book.author)
+            autoChangeSource(book.name, book.author, book)
             return
         }
+    }
+
+    private fun prepareAutoChangeForBook(book: Book) {
+        val bookKey = "${book.name}\u0000${book.author}"
+        synchronized(autoChangeLock) {
+            if (autoChangeBookKey != bookKey) {
+                autoChangeCoroutine?.cancel()
+                autoChangeCoroutine = null
+                autoChangeFailedOrigins.clear()
+                autoChangeAttemptCount = 0
+                autoChangeBookKey = bookKey
+            }
+        }
+        ReadBook.contentLoadFailedListener = contentLoadFailedHandler
     }
 
     private fun prepareReplaceRuleResetOnEnter(book: Book) {
@@ -381,7 +418,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     /**
      * 换源
      */
-    fun changeTo(book: Book, toc: List<BookChapter>) {
+    fun changeTo(book: Book, toc: List<BookChapter>, fromAutoChange: Boolean = false) {
+        if (!fromAutoChange) {
+            synchronized(autoChangeLock) {
+                autoChangeCoroutine?.cancel()
+                autoChangeCoroutine = null
+            }
+        }
         changeSourceCoroutine?.cancel()
         changeSourceCoroutine = execute {
             ReadBook.upMsg(context.getString(R.string.loading))
@@ -394,6 +437,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             appDb.bookChapterDao.insert(*toc.toTypedArray())
             previous?.let { ReaderScenePreferences.inherit(it, book) }
             ReadBook.resetData(book)
+            readingRecordBookKey = book.bookUrl
             if (!applyBookReadConfig(book, reloadContent = false)) return@execute
             ReadBook.upMsg(null)
             ReadBook.loadContent(resetPageOffset = true)
@@ -412,51 +456,147 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             true
         }
 
+    private fun onContentLoadFailed(book: Book, chapter: BookChapter) {
+        if (!AppConfig.autoChangeSource || !book.isOnLineTxt) return
+        if (ReadBook.book?.bookUrl != book.bookUrl || readingRecordBookKey != book.bookUrl) return
+        if (chapter.index != ReadBook.durChapterIndex) return
+        autoChangeSource(book.name, book.author, book, chapter)
+    }
+
     /**
      * 自动换源
      */
-    private fun autoChangeSource(name: String, author: String) {
+    private fun autoChangeSource(
+        name: String,
+        author: String,
+        sourceBook: Book? = ReadBook.book,
+        failedChapter: BookChapter? = null,
+    ) {
         if (!AppConfig.autoChangeSource) return
-        execute {
-            val sources = appDb.bookSourceDao.allTextEnabledPart
-            flow {
-                for (source in sources) {
-                    source.getBookSource()?.let {
-                        emit(it)
+        val currentBook = sourceBook ?: ReadBook.book ?: return
+        if (!currentBook.isOnLineTxt) return
+        val currentBookUrl = currentBook.bookUrl
+        val failedOrigin = currentBook.origin
+        val bookKey = "${currentBook.name}\u0000${currentBook.author}"
+        synchronized(autoChangeLock) {
+            if (autoChangeBookKey != bookKey) {
+                autoChangeBookKey = bookKey
+                autoChangeFailedOrigins.clear()
+                autoChangeAttemptCount = 0
+            }
+            if (autoChangeCoroutine?.isActive == true) return
+            if (failedOrigin.isNotBlank()) {
+                autoChangeFailedOrigins.add(failedOrigin)
+            }
+            if (failedChapter != null) {
+                if (autoChangeAttemptCount >= MAX_AUTO_CHANGE_ATTEMPTS) {
+                    context.toastOnUi("自动换源次数过多，请手动换源")
+                    return
+                }
+                autoChangeAttemptCount += 1
+            }
+            autoChangeCoroutine = execute {
+                var switched = false
+                try {
+                    val oldBook = currentBook
+                    val failed = failedChapter
+                    val excludedOrigins = autoChangeFailedOrigins.toSet()
+                    val allSources = appDb.bookSourceDao.allTextEnabledPart
+                    if (allSources.isEmpty()) {
+                        throw NoStackTraceException("没有可用书源")
                     }
+                    val total = allSources.size
+                    val done = AtomicInteger(0)
+                    val lastProgressAt = AtomicLong(0L)
+                    val concurrency = AppConfig.threadCount.coerceAtLeast(1)
+                    ReadBook.upMsg(context.getString(R.string.source_auto_changing))
+                    val found = withTimeoutOrNull(AUTO_CHANGE_TIMEOUT_MS) {
+                        flow {
+                            for (part in allSources) {
+                                currentCoroutineContext().ensureActive()
+                                val source = part.getBookSource() ?: continue
+                                if (source.bookSourceUrl in excludedOrigins) continue
+                                emit(source)
+                            }
+                        }.mapParallelSafe(concurrency) { source ->
+                            try {
+                                findReadableSource(source, name, author, oldBook, failed)
+                            } finally {
+                                val finished = done.incrementAndGet()
+                                val now = System.currentTimeMillis()
+                                val last = lastProgressAt.get()
+                                if (now - last >= AUTO_CHANGE_PROGRESS_INTERVAL_MS &&
+                                    lastProgressAt.compareAndSet(last, now)
+                                ) {
+                                    ReadBook.upMsg(
+                                        "${context.getString(R.string.source_auto_changing)} $finished/$total"
+                                    )
+                                }
+                            }
+                        }.filterNotNull()
+                            .take(1)
+                            .firstOrNull()
+                    }
+                    if (found == null) {
+                        ReadBook.upMsg(null)
+                        context.toastOnUi("自动换源超时，未找到可读书源")
+                        return@execute
+                    }
+                    val (newBook, toc) = found
+                    if (ReadBook.book?.bookUrl != currentBookUrl) {
+                        ReadBook.upMsg(null)
+                        return@execute
+                    }
+                    switched = true
+                    ReadBook.upMsg(null)
+                    changeTo(newBook, toc, fromAutoChange = true)
+                } catch (e: CancellationException) {
+                    if (!switched) {
+                        // 手动换源、离开阅读页或切换书籍时由后续流程接管界面提示。
+                    }
+                    throw e
+                } catch (e: Throwable) {
+                    ReadBook.upMsg(null)
+                    AppLog.put("自动换源失败\n${e.localizedMessage}", e)
+                    context.toastOnUi("自动换源失败\n${e.localizedMessage}")
                 }
-            }.onStart {
-                ReadBook.upMsg(context.getString(R.string.source_auto_changing))
-            }.mapParallelSafe(AppConfig.threadCount) { source ->
-                val book = WebBook.preciseSearchAwait(source, name, author).getOrThrow()
-                if (book.tocUrl.isEmpty()) {
-                    WebBook.getBookInfoAwait(source, book)
-                }
-                val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
-                val chapter = toc.getOrElse(book.durChapterIndex) {
-                    toc.last()
-                }
-                val nextChapter = toc.getOrElse(chapter.index) {
-                    toc.first()
-                }
-                WebBook.getContentAwait(
-                    bookSource = source,
-                    book = book,
-                    bookChapter = chapter,
-                    nextChapterUrl = nextChapter.url
-                )
-                book to toc
-            }.take(1).onEach { (book, toc) ->
-                changeTo(book, toc)
-            }.onEmpty {
-                throw NoStackTraceException("没有合适书源")
-            }.onCompletion {
-                ReadBook.upMsg(null)
-            }.catch {
-                AppLog.put("自动换源失败\n${it.localizedMessage}", it)
-                context.toastOnUi("自动换源失败\n${it.localizedMessage}")
-            }.collect()
+            }
         }
+    }
+
+    private suspend fun findReadableSource(
+        source: BookSource,
+        name: String,
+        author: String,
+        oldBook: Book,
+        failedChapter: BookChapter?,
+    ): Pair<Book, List<BookChapter>>? {
+        val book = WebBook.preciseSearchAwait(source, name, author).getOrThrow()
+        if (book.tocUrl.isEmpty()) {
+            WebBook.getBookInfoAwait(source, book)
+        }
+        val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
+        if (toc.isEmpty()) return null
+        val targetIndex = if (failedChapter != null) {
+            BookHelp.getDurChapter(
+                failedChapter.index,
+                failedChapter.title,
+                toc,
+                oldBook.totalChapterNum
+            )
+        } else {
+            BookHelp.getDurChapter(oldBook, toc)
+        }
+        val chapter = toc.getOrElse(targetIndex) { toc.last() }
+        val content = WebBook.getContentAwait(
+            bookSource = source,
+            book = book,
+            bookChapter = chapter,
+            nextChapterUrl = toc.getOrNull(chapter.index + 1)?.url
+        )
+        val trimmed = content.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("获取正文失败")) return null
+        return book to toc
     }
 
     fun openChapter(index: Int, durChapterPos: Int = 0, success: (() -> Unit)? = null) {
@@ -755,6 +895,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        if (ReadBook.contentLoadFailedListener === contentLoadFailedHandler) {
+            ReadBook.contentLoadFailedListener = null
+        }
+        synchronized(autoChangeLock) {
+            autoChangeCoroutine?.cancel()
+            autoChangeCoroutine = null
+        }
         if (BaseReadAloudService.isRun && !BaseReadAloudService.isPlay()) {
             ReadAloud.stop(context)
         }
