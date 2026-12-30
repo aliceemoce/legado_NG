@@ -38,6 +38,7 @@ import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.help.source.SourceInteractionPolicy
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -496,7 +497,13 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 }
                 autoChangeAttemptCount += 1
             }
-            autoChangeCoroutine = execute {
+            autoChangeCoroutine = execute(
+                context = Dispatchers.IO + SourceInteractionPolicy(
+                    blockDialogs = true,
+                    blockMediaLaunches = true,
+                    throwOnBlocked = true,
+                )
+            ) {
                 var switched = false
                 try {
                     val oldBook = currentBook
@@ -610,6 +617,11 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             return false
         }
         val compact = trimmed.filterNot { it.isWhitespace() }
+        val verificationMarkers = listOf(
+            "正在进行安全验证", "正在验证您不是自动程序", "防护恶意自动程序",
+            "cf-chl", "challenge-platform", "Checking your browser", "Just a moment..."
+        )
+        if (verificationMarkers.any { compact.contains(it, ignoreCase = true) }) return false
         if (compact.length < 100) return false
         if (compact.count { it.isLetterOrDigit() } < 80) return false
         if (compact.length < 400) {
@@ -620,7 +632,12 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 "请登录后使用", "请登录后阅读", "登录后即可阅读",
                 "请购买本章", "购买后阅读", "购买本章", "解锁本章", "订阅本章",
                 "VIP章节", "付费章节", "正在手打中", "内容更新中", "请稍后重试",
-                "章节错误", "举报章节"
+                "章节错误", "举报章节",
+                "请稍候", "正在验证", "安全验证", "人机验证", "访问验证",
+                "请输入验证码", "输入验证码", "图片验证码", "滑动验证", "点击验证",
+                "验证您不是自动程序", "防护恶意自动程序", "检查您的浏览器",
+                "请求过于频繁", "访问受限", "Access Denied", "Just a moment",
+                "Checking your browser", "Cloudflare", "cf-chl", "challenge-platform"
             )
             if (placeholders.any { compact.contains(it, ignoreCase = true) }) return false
         }
