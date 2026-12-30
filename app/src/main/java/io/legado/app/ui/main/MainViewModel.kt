@@ -360,12 +360,19 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
             }
         }
         return try {
-            if (book.tocUrl.isBlank()) {
-                WebBook.getBookInfoAwait(source, book)
-            } else {
-                WebBook.runPreUpdateJs(source, book)
+            val policy = SourceInteractionPolicy(
+                blockDialogs = true,
+                blockMediaLaunches = true,
+                throwOnBlocked = true,
+            )
+            val toc = withContext(Dispatchers.IO + policy) {
+                if (book.tocUrl.isBlank()) {
+                    WebBook.getBookInfoAwait(source, book)
+                } else {
+                    WebBook.runPreUpdateJs(source, book)
+                }
+                WebBook.getChapterListAwait(source, book).getOrThrow()
             }
-            val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
             if (toc.isEmpty()) throw NoStackTraceException("目录为空")
             book.removeType(BookType.updateError)
             val changed = publishOnlineChapters(oldBook, book, toc, fromShelf = true)
