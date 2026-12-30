@@ -10,6 +10,7 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.ContentReadability
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isEpub
@@ -1093,8 +1094,7 @@ object ReadBook : CoroutineScope by MainScope() {
 
     private fun notifyContentLoadFailed(book: Book, chapter: BookChapter, content: String) {
         if (book.isLocal || chapter.index != durChapterIndex) return
-        val text = content.trimStart()
-        if (text.startsWith("获取正文失败") || text.startsWith("加载正文失败")) {
+        if (ContentReadability.isFailureOrPlaceholder(content)) {
             contentLoadFailedListener?.invoke(book, chapter)
         }
     }

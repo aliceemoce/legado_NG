@@ -17,6 +17,7 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
+import io.legado.app.help.ContentReadability
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.publishOnlineChapters
 import io.legado.app.help.book.ReaderSceneIllustrations
@@ -608,40 +609,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     }
 
     private fun isReadableContent(content: String): Boolean {
-        val trimmed = content.trim()
-        if (trimmed.isEmpty()) return false
-        if (trimmed.startsWith("获取正文失败") ||
-            trimmed.startsWith("加载正文失败") ||
-            trimmed.startsWith("正文获取失败")
-        ) {
-            return false
-        }
-        val compact = trimmed.filterNot { it.isWhitespace() }
-        val verificationMarkers = listOf(
-            "正在进行安全验证", "正在验证您不是自动程序", "防护恶意自动程序",
-            "cf-chl", "challenge-platform", "Checking your browser", "Just a moment..."
-        )
-        if (verificationMarkers.any { compact.contains(it, ignoreCase = true) }) return false
-        if (compact.length < 100) return false
-        if (compact.count { it.isLetterOrDigit() } < 80) return false
-        if (compact.length < 400) {
-            val placeholders = listOf(
-                "本书已经下架", "本书已下架", "该书已下架", "书籍已下架",
-                "章节已下架", "章节内容已下架", "本站已下架",
-                "内容已被删除", "章节已被删除", "内容不存在", "章节不存在",
-                "请登录后使用", "请登录后阅读", "登录后即可阅读",
-                "请购买本章", "购买后阅读", "购买本章", "解锁本章", "订阅本章",
-                "VIP章节", "付费章节", "正在手打中", "内容更新中", "请稍后重试",
-                "章节错误", "举报章节",
-                "请稍候", "正在验证", "安全验证", "人机验证", "访问验证",
-                "请输入验证码", "输入验证码", "图片验证码", "滑动验证", "点击验证",
-                "验证您不是自动程序", "防护恶意自动程序", "检查您的浏览器",
-                "请求过于频繁", "访问受限", "Access Denied", "Just a moment",
-                "Checking your browser", "Cloudflare", "cf-chl", "challenge-platform"
-            )
-            if (placeholders.any { compact.contains(it, ignoreCase = true) }) return false
-        }
-        return true
+        return ContentReadability.isReadable(content)
     }
 
     fun openChapter(index: Int, durChapterPos: Int = 0, success: (() -> Unit)? = null) {
