@@ -94,7 +94,7 @@ android {
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.myConfig
             }
-            applicationIdSuffix '.release'
+            applicationIdSuffix '.release.test'
             manifestPlaceholders.put("app_name", "@string/app_name")
 
             minifyEnabled true
