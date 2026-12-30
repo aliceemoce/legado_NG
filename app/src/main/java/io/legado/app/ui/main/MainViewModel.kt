@@ -72,6 +72,8 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
     private var upTocPool = Executors.newFixedThreadPool(poolSize).asCoroutineDispatcher()
     private val tocQueueLock = Any()
     private val waitUpTocBooks = ConcurrentLinkedQueue<String>()
+    private val urgentUpTocBooks = ConcurrentLinkedQueue<String>()
+    private val autoChangeOnFailureBookUrls = ConcurrentHashMap.newKeySet<String>()
     // 入队即占用，涵盖 poll 到并行 action 开始之间的窗口。
     private val reservedUpTocBooks = mutableSetOf<String>()
     private val onUpTocBooks = ConcurrentHashMap.newKeySet<String>()
@@ -220,26 +222,29 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
 
     fun upToc(books: List<Book>, onlyUpdateRead: Boolean) {
         execute(context = upTocPool) {
-            books.filter {
-                !it.isLocal && it.canUpdate
-            }.let {
-                addToWaitUp(it, onlyUpdateRead)
+            val targets = books.filter {
+                !it.isLocal && it.canUpdate &&
+                    (!onlyUpdateRead || it.getUnreadChapterNum() <= 0)
             }
+            targets.forEach { autoChangeOnFailureBookUrls.add(it.bookUrl) }
+            addToWaitUp(targets, onlyUpdateRead, urgent = true)
         }
     }
 
     private fun addToWaitUp(
         books: List<Book>,
         onlyUpdateRead: Boolean,
-        skipBookNewsSuccess: Boolean = false
+        skipBookNewsSuccess: Boolean = false,
+        urgent: Boolean = false
     ) = synchronized(tocQueueLock) {
-        enqueueBooks(books, onlyUpdateRead, skipBookNewsSuccess)
+        enqueueBooks(books, onlyUpdateRead, skipBookNewsSuccess, urgent)
     }
 
     private fun enqueueBooks(
         books: List<Book>,
         onlyUpdateRead: Boolean,
-        skipBookNewsSuccess: Boolean
+        skipBookNewsSuccess: Boolean,
+        urgent: Boolean = false
     ) {
         if (cleared) return
         books.forEach { book ->
@@ -249,22 +254,26 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                 )
             ) return@forEach
             if (reservedUpTocBooks.add(book.bookUrl)) {
-                waitUpTocBooks.add(book.bookUrl)
+                if (urgent) urgentUpTocBooks.add(book.bookUrl) else waitUpTocBooks.add(book.bookUrl)
+            } else if (urgent && waitUpTocBooks.remove(book.bookUrl)) {
+                urgentUpTocBooks.add(book.bookUrl)
             }
         }
-        if (upTocJob == null && waitUpTocBooks.isNotEmpty()) {
+        if (upTocJob == null && (urgentUpTocBooks.isNotEmpty() || waitUpTocBooks.isNotEmpty())) {
             startUpTocJob()
         }
     }
 
     private fun startUpTocJob() {
         upPool()
-        tocRefreshing.postValue(waitUpTocBooks.isNotEmpty())
+        tocRefreshing.postValue(urgentUpTocBooks.isNotEmpty() || waitUpTocBooks.isNotEmpty())
         postUpBooksLiveData()
         val job = viewModelScope.launch(upTocPool, start = CoroutineStart.LAZY) {
             flow<String> {
                 while (true) {
-                    val bookUrl = synchronized(tocQueueLock) { waitUpTocBooks.poll() } ?: break
+                    val bookUrl = synchronized(tocQueueLock) {
+                        urgentUpTocBooks.poll() ?: waitUpTocBooks.poll()
+                    } ?: break
                     emit(bookUrl)
                 }
             }.onEachParallel(threadCount) {
@@ -283,6 +292,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                     synchronized(tocQueueLock) {
                         onUpTocBooks.remove(it)
                         reservedUpTocBooks.remove(it)
+                        autoChangeOnFailureBookUrls.remove(it)
                         if (operationContext.isActive && !cleared && result != null) {
                             bookNewsTracker.complete(it, checkedOrigin, result,
                                 System.currentTimeMillis())
@@ -300,12 +310,14 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                     upTocJob = null
                     if (cause != null || cleared) {
                         waitUpTocBooks.clear()
+                        urgentUpTocBooks.clear()
+                        autoChangeOnFailureBookUrls.clear()
                         reservedUpTocBooks.clear()
                         onUpTocBooks.clear()
                         bookNewsTracker.cancel()
                         publishBookNewsState()
                         tocRefreshing.postValue(false)
-                    } else if (waitUpTocBooks.isNotEmpty()) {
+                    } else if (urgentUpTocBooks.isNotEmpty() || waitUpTocBooks.isNotEmpty()) {
                         startUpTocJob()
                     } else {
                         tocRefreshing.postValue(false)
@@ -332,7 +344,9 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         val source = appDb.bookSourceDao.getBookSource(book.origin)
         if (source == null) {
             AppLog.put("${book.name} 更新目录失败\n书源不存在")
-            if (tryAutoChangeOnRefresh(oldBook, book.origin)) return true
+            if (autoChangeOnFailureBookUrls.contains(bookUrl) &&
+                tryAutoChangeOnRefresh(oldBook, book.origin)
+            ) return true
             markUpdateError(bookUrl, book.origin)
             return false
         }
@@ -361,7 +375,9 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
             AppLog.put("${book.name} 更新目录失败\n${e.localizedMessage}", e)
-            if (tryAutoChangeOnRefresh(oldBook, source.bookSourceUrl)) return true
+            if (autoChangeOnFailureBookUrls.contains(bookUrl) &&
+                tryAutoChangeOnRefresh(oldBook, source.bookSourceUrl)
+            ) return true
             //这里可能因为时间太长书籍信息已经更改,所以重新获取
             markUpdateError(bookUrl, source.bookSourceUrl)
             false
