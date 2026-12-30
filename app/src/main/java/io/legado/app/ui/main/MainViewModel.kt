@@ -226,8 +226,8 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                 !it.isLocal && it.canUpdate &&
                     (!onlyUpdateRead || it.getUnreadChapterNum() <= 0)
             }
-            targets.forEach { autoChangeOnFailureBookUrls.add(it.bookUrl) }
             addToWaitUp(targets, onlyUpdateRead, urgent = true)
+            postTocRefreshing()
         }
     }
 
@@ -247,20 +247,13 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         urgent: Boolean = false
     ) {
         if (cleared) return
-        if (urgent) {
-            // 手动刷新当前分组时，丢弃尚未开始的自动刷新积压，避免刷新环一直挂到后台队列跑完。
-            while (true) {
-                val pending = waitUpTocBooks.poll() ?: break
-                reservedUpTocBooks.remove(pending)
-                autoChangeOnFailureBookUrls.remove(pending)
-            }
-        }
         books.forEach { book ->
             if (onlyUpdateRead && book.getUnreadChapterNum() > 0) return@forEach
             if (skipBookNewsSuccess && bookNewsTracker.wasSuccessfullyChecked(
                     BookNewsCheckTarget(book.bookUrl, book.origin), System.currentTimeMillis()
                 )
             ) return@forEach
+            if (urgent) autoChangeOnFailureBookUrls.add(book.bookUrl)
             if (reservedUpTocBooks.add(book.bookUrl)) {
                 if (urgent) urgentUpTocBooks.add(book.bookUrl) else waitUpTocBooks.add(book.bookUrl)
             } else if (urgent && waitUpTocBooks.remove(book.bookUrl)) {
@@ -274,7 +267,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
 
     private fun startUpTocJob() {
         upPool()
-        tocRefreshing.postValue(urgentUpTocBooks.isNotEmpty() || waitUpTocBooks.isNotEmpty())
+        postTocRefreshing()
         postUpBooksLiveData()
         val job = viewModelScope.launch(upTocPool, start = CoroutineStart.LAZY) {
             flow<String> {
@@ -309,6 +302,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                             bookNewsTracker.cancel()
                         }
                         publishBookNewsState()
+                        postTocRefreshing()
                     }
                     postEvent(EventBus.UP_BOOKSHELF, it)
                     postUpBooksLiveData()
@@ -433,6 +427,12 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                 appDb.bookDao.update(it)
             }
         }
+    }
+
+    private fun postTocRefreshing() {
+        tocRefreshing.postValue(
+            urgentUpTocBooks.isNotEmpty() || autoChangeOnFailureBookUrls.isNotEmpty()
+        )
     }
 
     fun postUpBooksLiveData(reset: Boolean = false) {
