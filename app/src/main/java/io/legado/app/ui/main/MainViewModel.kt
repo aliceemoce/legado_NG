@@ -247,6 +247,14 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         urgent: Boolean = false
     ) {
         if (cleared) return
+        if (urgent) {
+            // 手动刷新当前分组时，丢弃尚未开始的自动刷新积压，避免刷新环一直挂到后台队列跑完。
+            while (true) {
+                val pending = waitUpTocBooks.poll() ?: break
+                reservedUpTocBooks.remove(pending)
+                autoChangeOnFailureBookUrls.remove(pending)
+            }
+        }
         books.forEach { book ->
             if (onlyUpdateRead && book.getUnreadChapterNum() > 0) return@forEach
             if (skipBookNewsSuccess && bookNewsTracker.wasSuccessfullyChecked(
