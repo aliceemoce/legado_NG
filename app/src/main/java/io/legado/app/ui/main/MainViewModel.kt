@@ -15,14 +15,18 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
+import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isNotShelf
+import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.book.isUpError
 import io.legado.app.help.book.removeType
 import io.legado.app.help.book.publishOnlineChapters
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.SourceInteractionPolicy
+import io.legado.app.model.AutoSourceFinder
 import io.legado.app.model.CacheBook
 import io.legado.app.model.ReadBook
 import io.legado.app.model.webBook.WebBook
@@ -48,6 +52,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -68,6 +75,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
     // 入队即占用，涵盖 poll 到并行 action 开始之间的窗口。
     private val reservedUpTocBooks = mutableSetOf<String>()
     private val onUpTocBooks = ConcurrentHashMap.newKeySet<String>()
+    private val shelfAutoChangeSemaphore = Semaphore(2)
     private val eventListenerSource = ConcurrentHashMap<BookSource, Boolean>()
     val onUpBooksLiveData = MutableLiveData<Int>()
     private val tocRefreshing = MutableLiveData(false)
@@ -320,9 +328,11 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
         if (!BookNewsRefreshPolicy.isEligible(book.isLocal, book.isNotShelf, book.canUpdate)) {
             return false
         }
+        val oldBook = book.copy()
         val source = appDb.bookSourceDao.getBookSource(book.origin)
         if (source == null) {
             AppLog.put("${book.name} 更新目录失败\n书源不存在")
+            if (tryAutoChangeOnRefresh(oldBook, book.origin)) return true
             markUpdateError(bookUrl, book.origin)
             return false
         }
@@ -333,25 +343,61 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                 SourceCallBack.callBackSource(viewModelScope, SourceCallBack.START_SHELF_REFRESH, source)
             }
         }
-        return kotlin.runCatching {
-            val oldBook = book.copy()
+        return try {
             if (book.tocUrl.isBlank()) {
                 WebBook.getBookInfoAwait(source, book)
             } else {
                 WebBook.runPreUpdateJs(source, book)
             }
             val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
+            if (toc.isEmpty()) throw NoStackTraceException("目录为空")
             book.removeType(BookType.updateError)
             val changed = publishOnlineChapters(oldBook, book, toc, fromShelf = true)
             if (!changed) ReadBook.onChapterListUpdated(book)
             addDownload(source, book)
             true
-        }.onFailure {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
-            AppLog.put("${book.name} 更新目录失败\n${it.localizedMessage}", it)
+            AppLog.put("${book.name} 更新目录失败\n${e.localizedMessage}", e)
+            if (tryAutoChangeOnRefresh(oldBook, source.bookSourceUrl)) return true
             //这里可能因为时间太长书籍信息已经更改,所以重新获取
-            markUpdateError(book.bookUrl, source.bookSourceUrl)
-        }.getOrDefault(false)
+            markUpdateError(bookUrl, source.bookSourceUrl)
+            false
+        }
+    }
+
+    private suspend fun tryAutoChangeOnRefresh(book: Book, failedOrigin: String): Boolean {
+        if (!AppConfig.autoChangeSource || !book.isOnLineTxt) return false
+        return shelfAutoChangeSemaphore.withPermit {
+            try {
+                AppLog.put("《${book.name}》刷新失败，开始自动换源")
+                val policy = SourceInteractionPolicy(
+                    blockDialogs = true,
+                    blockMediaLaunches = true,
+                    throwOnBlocked = true,
+                )
+                val match = withContext(Dispatchers.IO + policy) {
+                    AutoSourceFinder.find(
+                        oldBook = book,
+                        excludedOrigins = setOf(failedOrigin),
+                        timeoutMs = 60_000L,
+                    )
+                } ?: return@withPermit false
+                val newBook = AutoSourceFinder.switchBook(book, match)
+                AppLog.put("《${book.name}》刷新自动换源成功：${newBook.originName}")
+                postEvent(EventBus.SOURCE_CHANGED, newBook.bookUrl)
+                postEvent(EventBus.UP_BOOKSHELF, newBook.bookUrl)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                AppLog.put("《${book.name}》刷新自动换源异常\n${e.localizedMessage}", e)
+                false
+            }
+        }
     }
 
     private suspend fun markUpdateError(bookUrl: String, origin: String) {
