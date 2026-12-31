@@ -407,7 +407,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                     AutoSourceFinder.find(
                         oldBook = book,
                         excludedOrigins = setOf(failedOrigin),
-                        timeoutMs = 60_000L,
+                        timeoutMs = 90_000L,
                     )
                 } ?: return@withPermit false
                 val newBook = AutoSourceFinder.switchBook(book, match)

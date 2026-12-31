@@ -36,8 +36,8 @@ data class AutoSourceMatch(
  */
 object AutoSourceFinder {
     const val DEFAULT_TIMEOUT_MS = 180_000L
-    private const val BEST_GRACE_MS = 12_000L
-    private const val MAX_GRACE_MS = 30_000L
+    private const val BEST_GRACE_MS = 25_000L
+    private const val MAX_GRACE_MS = 60_000L
 
     suspend fun find(
         oldBook: Book,
@@ -78,7 +78,10 @@ object AutoSourceFinder {
                 if (result.isClosed) break
                 val match = result.getOrNull() ?: break
                 if (firstCandidateAt == 0L) firstCandidateAt = System.currentTimeMillis()
-                if (bestAny == null || match.toc.size > bestAny.toc.size) bestAny = match
+                if (bestAny == null || match.toc.size > bestAny.toc.size) {
+                    bestAny = match
+                    lastImproveAt = System.currentTimeMillis()
+                }
                 val improved = match.toc.size >= expectedChapters &&
                     (bestAcceptable == null || match.toc.size > bestAcceptable.toc.size)
                 if (improved) {
