@@ -37,7 +37,8 @@ data class AutoSourceMatch(
  */
 object AutoSourceFinder {
     const val DEFAULT_TIMEOUT_MS = 180_000L
-    private const val BEST_GRACE_MS = 8_000L
+    private const val BEST_GRACE_MS = 12_000L
+    private const val MAX_GRACE_MS = 30_000L
 
     suspend fun find(
         oldBook: Book,
@@ -59,47 +60,52 @@ object AutoSourceFinder {
                     emit(source)
                 }
             }.mapParallelSafe(concurrency) { source ->
-                findReadableSource(source, oldBook, failedChapter, expectedChapters)
+                findReadableSource(source, oldBook, failedChapter)
             }.filterNotNull().collect { channel.send(it) }
         }
-        var best: AutoSourceMatch? = null
-        var graceDeadline = Long.MAX_VALUE
+        var bestAcceptable: AutoSourceMatch? = null
+        var bestAny: AutoSourceMatch? = null
+        var firstCandidateAt = 0L
+        var lastImproveAt = 0L
         val deadline = System.currentTimeMillis() + timeoutMs
         try {
             while (true) {
-                val end = minOf(deadline, graceDeadline)
-                val wait = end - System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                val graceEnd = if (firstCandidateAt == 0L) deadline else
+                    minOf(deadline, lastImproveAt + BEST_GRACE_MS, firstCandidateAt + MAX_GRACE_MS)
+                val wait = graceEnd - now
                 if (wait <= 0) break
                 val result = withTimeoutOrNull(wait) { channel.receiveCatching() } ?: break
                 if (result.isClosed) break
                 val match = result.getOrNull() ?: break
-                val currentBest = best
-                if (currentBest == null || match.toc.size > currentBest.toc.size) {
-                    best = match
-                    if (graceDeadline == Long.MAX_VALUE) {
-                        graceDeadline = minOf(deadline, System.currentTimeMillis() + BEST_GRACE_MS)
-                    }
+                if (firstCandidateAt == 0L) firstCandidateAt = System.currentTimeMillis()
+                if (bestAny == null || match.toc.size > bestAny.toc.size) bestAny = match
+                val improved = match.toc.size >= expectedChapters &&
+                    (bestAcceptable == null || match.toc.size > bestAcceptable.toc.size)
+                if (improved) {
+                    bestAcceptable = match
+                    lastImproveAt = System.currentTimeMillis()
                 }
             }
         } finally {
             producer.cancel()
             channel.close()
         }
-        best
+        // 优先达到原书章节数的可读源；没有更完整的源时才退回当前可读的最大源
+        bestAcceptable ?: bestAny
     }
 
     private suspend fun findReadableSource(
         source: BookSource,
         oldBook: Book,
         failedChapter: BookChapter?,
-        minChapters: Int,
     ): AutoSourceMatch? {
         val book = WebBook.preciseSearchAwait(source, oldBook.name, oldBook.author).getOrThrow()
         if (book.tocUrl.isEmpty()) {
             WebBook.getBookInfoAwait(source, book)
         }
         val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
-        if (toc.isEmpty() || toc.size < minChapters) return null
+        if (toc.isEmpty()) return null
         val targetIndex = if (failedChapter != null) {
             BookHelp.getDurChapter(
                 failedChapter.index,
