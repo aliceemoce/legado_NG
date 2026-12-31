@@ -411,7 +411,7 @@ class MainViewModel(application: Application) : BaseViewModel(application) {
                     )
                 } ?: return@withPermit false
                 val newBook = AutoSourceFinder.switchBook(book, match)
-                AppLog.put("《${book.name}》刷新自动换源成功：${newBook.originName}")
+                AppLog.put("《${book.name}》刷新自动换源成功：${newBook.originName}（${match.toc.size}章）")
                 postEvent(EventBus.SOURCE_CHANGED, newBook.bookUrl)
                 postEvent(EventBus.UP_BOOKSHELF, newBook.bookUrl)
                 true
