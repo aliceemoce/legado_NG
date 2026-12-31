@@ -15,7 +15,6 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.mapParallelSafe
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.receiveCatching
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
