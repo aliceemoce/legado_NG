@@ -25,9 +25,9 @@ data class MultiSourceChapterOptions(
     val onlyIncomplete: Boolean = true,
     val write: Boolean = false,
     val minCompleteChars: Int = 400,
-    val maxSources: Int = 30,
+    val maxSources: Int = 20,
     val concurrency: Int = 4,
-    val perSourceTimeoutMs: Long = 25_000L,
+    val perSourceTimeoutMs: Long = 20_000L,
     val forceReplace: Boolean = false
 )
 

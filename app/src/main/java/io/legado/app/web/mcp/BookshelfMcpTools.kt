@@ -479,10 +479,10 @@ object BookshelfMcpTools {
                     "end" to numberSchema("Optional exclusive end chapter index"),
                     "only_incomplete" to booleanSchema("Default true: skip chapters whose cached body is already readable and at least min_complete_chars"),
                     "min_complete_chars" to numberSchema("Default 400; non-whitespace char threshold for considering cached body complete"),
-                    "max_sources" to numberSchema("Default 30, max 100 enabled text sources to query"),
+                    "max_sources" to numberSchema("Default 20, max 100 enabled text sources to query"),
                     "concurrency" to numberSchema("Default app thread count capped at 8, max 16"),
-                    "per_source_timeout_seconds" to numberSchema("Default 25, max 120 per source"),
-                    "timeout_seconds" to numberSchema("Total timeout, default 90, max 300"),
+                    "per_source_timeout_seconds" to numberSchema("Default 20, max 120 per source"),
+                    "timeout_seconds" to numberSchema("Total timeout, default 150, max 300"),
                     "force_replace" to booleanSchema("Default false; when true replace readable cached body whenever a valid candidate exists")
                 )
             ),
@@ -505,10 +505,10 @@ object BookshelfMcpTools {
                     "write" to booleanSchema("Default true; set false to preview only"),
                     "only_incomplete" to booleanSchema("Default true: skip chapters whose cached body is already readable and at least min_complete_chars"),
                     "min_complete_chars" to numberSchema("Default 400; non-whitespace char threshold for considering cached body complete"),
-                    "max_sources" to numberSchema("Default 30, max 100 enabled text sources to query"),
+                    "max_sources" to numberSchema("Default 20, max 100 enabled text sources to query"),
                     "concurrency" to numberSchema("Default app thread count capped at 8, max 16"),
-                    "per_source_timeout_seconds" to numberSchema("Default 25, max 120 per source"),
-                    "timeout_seconds" to numberSchema("Total timeout, default 90, max 300"),
+                    "per_source_timeout_seconds" to numberSchema("Default 20, max 120 per source"),
+                    "timeout_seconds" to numberSchema("Total timeout, default 150, max 300"),
                     "force_replace" to booleanSchema("Default false; when true replace readable cached body whenever a valid candidate exists")
                 )
             ),
@@ -2164,14 +2164,14 @@ object BookshelfMcpTools {
         val onlyIncomplete = arguments.get("only_incomplete").asBooleanOrNull() ?: true
         val minCompleteChars = (arguments.get("min_complete_chars").asIntOrNull() ?: 400)
             .coerceIn(50, 100_000)
-        val maxSources = (arguments.get("max_sources").asIntOrNull() ?: 30)
+        val maxSources = (arguments.get("max_sources").asIntOrNull() ?: 20)
             .coerceIn(1, MultiSourceChapterCompleter.MAX_SOURCES_LIMIT)
         val defaultConcurrency = AppConfig.threadCount.coerceIn(1, 8)
         val concurrency = (arguments.get("concurrency").asIntOrNull() ?: defaultConcurrency)
             .coerceIn(1, 16)
-        val perSourceTimeoutSeconds = (arguments.get("per_source_timeout_seconds").asIntOrNull() ?: 25)
+        val perSourceTimeoutSeconds = (arguments.get("per_source_timeout_seconds").asIntOrNull() ?: 20)
             .coerceIn(3, 120)
-        val timeoutSeconds = (arguments.get("timeout_seconds").asIntOrNull() ?: 90)
+        val timeoutSeconds = (arguments.get("timeout_seconds").asIntOrNull() ?: 150)
             .coerceIn(5, 300)
         val forceReplace = arguments.get("force_replace").asBooleanOrNull() ?: false
         val options = MultiSourceChapterOptions(
