@@ -597,27 +597,76 @@ object MultiSourceChapterCompleter {
         toc: List<BookChapter>,
         totalChapterNum: Int
     ): Pair<Int, String>? {
-        val index = BookHelp.getDurChapter(target.index, target.title, toc, totalChapterNum)
-        val candidate = toc.getOrNull(index) ?: return null
+        if (toc.isEmpty()) return null
         val targetTitle = normalizeTitle(target.title)
-        val candidateTitle = normalizeTitle(candidate.title)
-        if (targetTitle.isNotEmpty() && targetTitle == candidateTitle) {
-            return index to "title_exact"
-        }
-        if (targetTitle.isNotEmpty() && candidateTitle.isNotEmpty() &&
-            bigramSimilarity(targetTitle, candidateTitle) >= 0.6
-        ) {
-            return index to "title_similar"
-        }
         val targetNum = chapterNumber(target.title)
-        val candidateNum = chapterNumber(candidate.title)
-        if (targetNum != null && targetNum == candidateNum) {
-            return index to "chapter_number"
+
+        // 1) 标题完全一致优先
+        if (targetTitle.isNotEmpty()) {
+            val exact = toc.indices.filter { normalizeTitle(toc[it].title) == targetTitle }
+            if (exact.isNotEmpty()) {
+                val idx = if (target.index in exact) target.index else exact.first()
+                val candidateNum = chapterNumber(toc[idx].title)
+                if (targetNum == null || candidateNum == null || targetNum == candidateNum) {
+                    return idx to "title_exact"
+                }
+            }
         }
-        if (index == target.index && abs(toc.size - totalChapterNum) <= max(3, totalChapterNum / 50)) {
-            return index to "index_aligned"
+
+        // 2) 有明确章节号时必须先对齐章节号，禁止仅凭书名相似匹配到其它章
+        if (targetNum != null) {
+            val numbered = toc.indices.filter { chapterNumber(toc[it].title) == targetNum }
+            if (numbered.isNotEmpty()) {
+                val idx = if (target.index in numbered) {
+                    target.index
+                } else {
+                    numbered.maxByOrNull {
+                        titleSimilarity(targetTitle, normalizeTitle(toc[it].title))
+                    }!!
+                }
+                val similarity = titleSimilarity(targetTitle, normalizeTitle(toc[idx].title))
+                return when {
+                    numbered.size == 1 -> idx to "chapter_number"
+                    target.index in numbered -> idx to "chapter_number_index"
+                    similarity >= 0.6 -> idx to "chapter_number_title"
+                    else -> null
+                }
+            }
+            // 目录里存在带章节号的条目，却没有任何同号条目：说明章节缺失或编号口径不同，直接判无匹配
+            if (toc.any { chapterNumber(it.title) != null }) {
+                return null
+            }
+            // 目录完全无章节号时，只允许索引对齐且标题高度相近
+            if (target.index in toc.indices && isSizeAligned(toc.size, totalChapterNum)) {
+                val similarity = titleSimilarity(targetTitle, normalizeTitle(toc[target.index].title))
+                if (targetTitle.isNotEmpty() && similarity >= 0.85) {
+                    return target.index to "index_aligned_title"
+                }
+            }
+            return null
+        }
+
+        // 3) 目标没有可解析的章节号：仅允许索引对齐 + 目录规模接近 + 标题高度相近
+        if (target.index in toc.indices && isSizeAligned(toc.size, totalChapterNum)) {
+            val candidateTitle = normalizeTitle(toc[target.index].title)
+            val similarity = titleSimilarity(targetTitle, candidateTitle)
+            if (targetTitle.isNotEmpty() && similarity >= 0.85) {
+                return target.index to "index_aligned_title"
+            }
+            if (targetTitle.isEmpty() && chapterNumber(toc[target.index].title) == null) {
+                return target.index to "index_aligned"
+            }
         }
         return null
+    }
+
+    private fun isSizeAligned(tocSize: Int, totalChapterNum: Int): Boolean {
+        return abs(tocSize - totalChapterNum) <= max(3, totalChapterNum / 50)
+    }
+
+    private fun titleSimilarity(a: String, b: String): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        return bigramSimilarity(a, b)
     }
 
     private fun normalizeTitle(title: String): String {
