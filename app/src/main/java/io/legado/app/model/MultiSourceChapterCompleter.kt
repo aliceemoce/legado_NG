@@ -169,11 +169,7 @@ object MultiSourceChapterCompleter {
         var sourceCount = 0
 
         if (targetsToFetch.isNotEmpty()) {
-            val sources = appDb.bookSourceDao.allTextEnabledPart.asSequence()
-                .mapNotNull { part -> runCatching { part.getBookSource() }.getOrNull() }
-                .filter { it.bookSourceUrl.isNotBlank() }
-                .take(options.maxSources.coerceIn(1, MAX_SOURCES_LIMIT))
-                .toList()
+            val sources = selectSources(book, options.maxSources.coerceIn(1, MAX_SOURCES_LIMIT))
             sourceCount = sources.size
             val concurrency = options.concurrency.coerceIn(1, 16)
             val semaphore = Semaphore(concurrency)
@@ -369,6 +365,35 @@ object MultiSourceChapterCompleter {
             elapsedMs = System.currentTimeMillis() - startedAt,
             warnings = warnings
         )
+    }
+
+    private fun selectSources(book: Book, limit: Int): List<BookSource> {
+        val selected = LinkedHashMap<String, BookSource>()
+        fun add(source: BookSource?) {
+            if (source == null || selected.size >= limit) return
+            if (!source.enabled || source.bookSourceType != 0) return
+            if (source.bookSourceUrl.isBlank()) return
+            selected.putIfAbsent(source.bookSourceUrl, source)
+        }
+        // 1. 当前书籍原书源：最确定包含该书目录与章节。
+        if (book.origin.isNotBlank()) {
+            add(runCatching { appDb.bookSourceDao.getBookSource(book.origin) }.getOrNull())
+        }
+        // 2. 搜索缓存里已验证有该书的候选源。
+        runCatching { appDb.searchBookDao.getEnabledByNameAuthor(book.name, book.author) }
+            .getOrDefault(emptyList())
+            .forEach { candidate ->
+                if (candidate.origin.isNotBlank()) {
+                    add(runCatching { appDb.bookSourceDao.getBookSource(candidate.origin) }.getOrNull())
+                }
+            }
+        // 3. 其余已启用文本源按 customOrder 补足数量。
+        if (selected.size < limit) {
+            appDb.bookSourceDao.allTextEnabledPart.asSequence()
+                .mapNotNull { part -> runCatching { part.getBookSource() }.getOrNull() }
+                .forEach(::add)
+        }
+        return selected.values.toList()
     }
 
     private data class CurrentContent(
