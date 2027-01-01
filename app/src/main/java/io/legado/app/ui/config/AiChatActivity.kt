@@ -9217,7 +9217,10 @@ private fun rebuildUploadMessages(
 
 private fun buildEntryInputAttachments(entrySource: String?): List<AiChatInputAttachment> {
     return when (entrySource) {
-        AiChatActivity.ENTRY_BOOKSHELF -> buildList {
+        AiChatActivity.ENTRY_BOOKSHELF,
+        AiChatActivity.ENTRY_BOOK_DETAIL,
+        AiChatActivity.ENTRY_TEXT_SELECTION,
+        null -> buildList {
             AiSkillRegistry.get(AiSkillRegistry.SKILL_BOOKSHELF_MANAGEMENT)
                 ?.let(::toSkillInputAttachment)
                 ?.let(::add)

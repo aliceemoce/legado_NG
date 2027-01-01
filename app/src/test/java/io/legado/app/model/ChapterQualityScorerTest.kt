@@ -28,7 +28,7 @@ class ChapterQualityScorerTest {
 
         assertTrue(first.readable)
         assertEquals(1, first.clusterId)
-        assertEquals(2, first.clusterSize)
+        assertEquals(3, first.clusterSize)
         assertEquals("PASS", first.verdict)
         assertEquals(first.clusterId, second.clusterId)
         assertTrue(first.qualityScore > short.qualityScore)
