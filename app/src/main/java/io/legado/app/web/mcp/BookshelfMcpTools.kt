@@ -18,6 +18,11 @@ import io.legado.app.data.entities.ReadRecordShow
 import io.legado.app.data.entities.ReplaceRule
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.ChapterContentEditService
+import io.legado.app.help.book.ChapterTextEdit
+import io.legado.app.help.book.ChapterTextEdits
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.source.SourceInteractionPolicy
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isImage
@@ -28,8 +33,13 @@ import io.legado.app.help.book.isVideo
 import io.legado.app.help.exoplayer.AudioDownloadCache
 import io.legado.app.model.ReadBook
 import io.legado.app.model.CacheBook
+import io.legado.app.model.MultiSourceChapterCompleter
+import io.legado.app.model.MultiSourceChapterOptions
 import io.legado.app.model.BookCacheManager
 import io.legado.app.utils.GSON
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import splitties.init.appCtx
 import java.security.MessageDigest
 import kotlin.math.max
@@ -395,6 +405,114 @@ object BookshelfMcpTools {
                 )
             ),
             tool(
+                name = "bookshelf_chapter_content_save",
+                description = "Edit one cached chapter body and write it back. Provide EITHER content (full replacement) OR edits (literal find/replace list applied atomically). Writes are backed up as revisions by default and can be rolled back. Use bookshelf_chapter_content_get first; pass raw_content_sha256 as expected_sha256 to avoid overwriting concurrent changes. Set dry_run=true to preview without writing.",
+                properties = mapOf(
+                    "work_key" to stringSchema("Stable work identity. Prefer this when available."),
+                    "book_url" to stringSchema("Current Book.bookUrl."),
+                    "name" to stringSchema("Book.name"),
+                    "author" to stringSchema("Book.author"),
+                    "chapter_index" to numberSchema("BookChapter.index"),
+                    "content" to stringSchema("Full replacement chapter body. Cannot be combined with edits. Empty content is rejected."),
+                    "edits" to mapOf(
+                        "type" to "array",
+                        "description" to "Atomic literal replacements applied in order. Each old must match exactly once unless replace_all=true.",
+                        "items" to mapOf(
+                            "type" to "object",
+                            "properties" to mapOf(
+                                "old" to stringSchema("Exact literal text to find"),
+                                "new" to stringSchema("Replacement text"),
+                                "replace_all" to booleanSchema("Default false; when true replace every occurrence")
+                            ),
+                            "required" to listOf("old", "new")
+                        )
+                    ),
+                    "expected_sha256" to stringSchema("Optional conflict guard: raw_content_sha256 from bookshelf_chapter_content_get"),
+                    "dry_run" to booleanSchema("Default false. When true only apply edits/preview and do not write or create a revision"),
+                    "backup" to booleanSchema("Default true. Save the previous body as a restorable revision"),
+                    "note" to stringSchema("Optional revision note describing why the chapter was edited")
+                ),
+                required = listOf("chapter_index")
+            ),
+            tool(
+                name = "bookshelf_chapter_revision_list",
+                description = "List saved chapter body revisions (newest first) for one chapter, including source, note, character counts and checksums.",
+                properties = mapOf(
+                    "work_key" to stringSchema("Stable work identity. Prefer this when available."),
+                    "book_url" to stringSchema("Current Book.bookUrl."),
+                    "name" to stringSchema("Book.name"),
+                    "author" to stringSchema("Book.author"),
+                    "chapter_index" to numberSchema("BookChapter.index"),
+                    "limit" to numberSchema("Default 20, max 100")
+                ),
+                required = listOf("chapter_index")
+            ),
+            tool(
+                name = "bookshelf_chapter_revision_restore",
+                description = "Restore a previously saved chapter body revision. Defaults to the latest revision when revision_id is omitted. The current body is backed up before restoring; dry_run=true previews only.",
+                properties = mapOf(
+                    "work_key" to stringSchema("Stable work identity. Prefer this when available."),
+                    "book_url" to stringSchema("Current Book.bookUrl."),
+                    "name" to stringSchema("Book.name"),
+                    "author" to stringSchema("Book.author"),
+                    "chapter_index" to numberSchema("BookChapter.index"),
+                    "revision_id" to stringSchema("Optional revision id from bookshelf_chapter_revision_list; defaults to latest"),
+                    "dry_run" to booleanSchema("Default false")
+                ),
+                required = listOf("chapter_index")
+            ),
+            tool(
+                name = "bookshelf_multi_source_chapters_preview",
+                description = "Fetch the same book chapter from all enabled text sources, score/compare candidates (anti-crawl flags, length, 5-gram consensus), and return the best candidate WITHOUT writing. Uses cached chapter content to decide whether a chapter is already complete.",
+                properties = mapOf(
+                    "work_key" to stringSchema("Stable work identity. Prefer this when available."),
+                    "book_url" to stringSchema("Current Book.bookUrl."),
+                    "name" to stringSchema("Book.name"),
+                    "author" to stringSchema("Book.author"),
+                    "chapter_index" to numberSchema("Single chapter index"),
+                    "chapter_indexes" to mapOf(
+                        "type" to "array",
+                        "description" to "Chapter indexes to complete (max 20 per call)",
+                        "items" to mapOf("type" to "number")
+                    ),
+                    "start" to numberSchema("Optional inclusive start chapter index"),
+                    "end" to numberSchema("Optional exclusive end chapter index"),
+                    "only_incomplete" to booleanSchema("Default true: skip chapters whose cached body is already readable and at least min_complete_chars"),
+                    "min_complete_chars" to numberSchema("Default 400; non-whitespace char threshold for considering cached body complete"),
+                    "max_sources" to numberSchema("Default 30, max 100 enabled text sources to query"),
+                    "concurrency" to numberSchema("Default app thread count capped at 8, max 16"),
+                    "per_source_timeout_seconds" to numberSchema("Default 25, max 120 per source"),
+                    "timeout_seconds" to numberSchema("Total timeout, default 90, max 300"),
+                    "force_replace" to booleanSchema("Default false; when true replace readable cached body whenever a valid candidate exists")
+                )
+            ),
+            tool(
+                name = "bookshelf_multi_source_chapters_complete",
+                description = "Same as bookshelf_multi_source_chapters_preview, but writes the selected best candidate back into the chapter cache. Existing bodies are backed up as revisions, expected_sha256 is enforced, and only readable non-suspicious candidates are written. Set write=false to use it as a preview.",
+                properties = mapOf(
+                    "work_key" to stringSchema("Stable work identity. Prefer this when available."),
+                    "book_url" to stringSchema("Current Book.bookUrl."),
+                    "name" to stringSchema("Book.name"),
+                    "author" to stringSchema("Book.author"),
+                    "chapter_index" to numberSchema("Single chapter index"),
+                    "chapter_indexes" to mapOf(
+                        "type" to "array",
+                        "description" to "Chapter indexes to complete (max 20 per call)",
+                        "items" to mapOf("type" to "number")
+                    ),
+                    "start" to numberSchema("Optional inclusive start chapter index"),
+                    "end" to numberSchema("Optional exclusive end chapter index"),
+                    "write" to booleanSchema("Default true; set false to preview only"),
+                    "only_incomplete" to booleanSchema("Default true: skip chapters whose cached body is already readable and at least min_complete_chars"),
+                    "min_complete_chars" to numberSchema("Default 400; non-whitespace char threshold for considering cached body complete"),
+                    "max_sources" to numberSchema("Default 30, max 100 enabled text sources to query"),
+                    "concurrency" to numberSchema("Default app thread count capped at 8, max 16"),
+                    "per_source_timeout_seconds" to numberSchema("Default 25, max 120 per source"),
+                    "timeout_seconds" to numberSchema("Total timeout, default 90, max 300"),
+                    "force_replace" to booleanSchema("Default false; when true replace readable cached body whenever a valid candidate exists")
+                )
+            ),
+            tool(
                 name = "bookshelf_character_profile_get",
                 description = "Get the character profile for one book/work. This is read-only and never creates profile rows.",
                 properties = mapOf(
@@ -551,10 +669,13 @@ object BookshelfMcpTools {
                     "read_records",
                     "search_and_source_preview",
                     "characters",
-                    "replace_rules"
+                    "replace_rules",
+                    "chapter_editing",
+                    "multi_source_chapter_completion"
                 ),
                 "notes" to listOf(
-                    "Chapter content tools only read cached or local book content.",
+                    "Chapter content read tools only read cached or local book content; bookshelf_chapter_content_save can write cached chapter text with revision backups.",
+                    "bookshelf_multi_source_chapters_preview does not write; bookshelf_multi_source_chapters_complete writes the best readable candidate and backs up the old body.",
                     "Source change preview does not apply a source migration.",
                     "Draft tools are still write tools: they persist rows in the existing Legado tables and are not chat preview storage."
                 ),
@@ -578,6 +699,11 @@ object BookshelfMcpTools {
             "bookshelf_current_book_get" -> getCurrentBook()
             "bookshelf_chapter_list" -> listChapters(arguments)
             "bookshelf_chapter_content_get" -> getChapterContent(arguments)
+            "bookshelf_chapter_content_save" -> saveChapterContent(arguments)
+            "bookshelf_chapter_revision_list" -> listChapterRevisions(arguments)
+            "bookshelf_chapter_revision_restore" -> restoreChapterRevision(arguments)
+            "bookshelf_multi_source_chapters_preview" -> multiSourceChapters(arguments, write = false)
+            "bookshelf_multi_source_chapters_complete" -> multiSourceChapters(arguments, write = true)
             "bookshelf_text_window_get" -> getTextWindow(arguments)
             "bookshelf_chapter_snippets_get" -> getChapterSnippets(arguments)
             "bookshelf_text_search" -> searchText(arguments)
@@ -987,6 +1113,7 @@ object BookshelfMcpTools {
                 "content_chars" to (fullText?.length ?: 0),
                 "content_sha256" to fullText?.sha256Hex(),
                 "raw_content_chars" to (rawContent?.length ?: 0),
+                "raw_content_sha256" to rawContent?.sha256Hex(),
                 "removed_non_text_chars" to maxOf(0, (rawContent?.length ?: 0) - (modelContent?.length ?: 0)),
                 "sanitized_for_ai" to true,
                 "truncated_by_mcp" to limited.truncated
@@ -1782,6 +1909,322 @@ object BookshelfMcpTools {
             } else {
                 emptyList()
             }
+        )
+    }
+
+    private fun saveChapterContent(arguments: JsonObject): Map<String, Any?> {
+        val endpoint = "native://bookshelf/chapterContentSave"
+        val book = resolveBook(arguments)
+            ?: return notFound(endpoint, "未找到书籍，请检查 work_key、book_url 或 name/author")
+        val chapterIndex = arguments.get("chapter_index").asIntOrNull()
+            ?: throw IllegalArgumentException("chapter_index is required")
+        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
+            ?: return notFound(endpoint, "未找到章节，请检查 chapter_index")
+        val edits = parseChapterTextEdits(arguments)
+        val content = arguments.get("content")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+        require((content == null) != edits.isEmpty()) {
+            "必须提供 content 或 edits 之一，且不能同时提供"
+        }
+        val expectedSha256 = arguments.get("expected_sha256").asStringOrNull()
+        val dryRun = arguments.get("dry_run").asBooleanOrNull() ?: false
+        val backup = arguments.get("backup").asBooleanOrNull() ?: true
+        val note = arguments.get("note").asStringOrNull()
+        var appliedEdits = 0
+        var editDetails: List<Map<String, Any?>> = emptyList()
+        val newContent = if (edits.isNotEmpty()) {
+            val currentRaw = BookHelp.getContent(book, chapter)
+                ?: return toolResult(
+                    ok = false,
+                    upstreamEndpoint = endpoint,
+                    normalizedData = null,
+                    warnings = listOf("当前章节没有缓存正文，无法用 edits 片段修改；请先提供 content 全文")
+                )
+            val applied = try {
+                ChapterTextEdits.apply(currentRaw, edits)
+            } catch (e: IllegalArgumentException) {
+                return toolResult(
+                    ok = false,
+                    upstreamEndpoint = endpoint,
+                    normalizedData = null,
+                    warnings = listOf(e.localizedMessage ?: "片段修改失败")
+                )
+            }
+            appliedEdits = applied.applied
+            editDetails = applied.details
+            applied.content
+        } else {
+            content!!
+        }
+        val result = try {
+            runBlocking(Dispatchers.IO) {
+                ChapterContentEditService.save(
+                    book = book,
+                    chapter = chapter,
+                    newContent = newContent,
+                    source = "mcp",
+                    note = note,
+                    expectedSha256 = expectedSha256,
+                    dryRun = dryRun,
+                    backup = backup
+                )
+            }
+        } catch (e: Throwable) {
+            return toolResult(
+                ok = false,
+                upstreamEndpoint = endpoint,
+                normalizedData = null,
+                warnings = listOf(e.localizedMessage ?: "章节正文保存失败")
+            )
+        }
+        val normalized = linkedMapOf<String, Any?>(
+            "book" to book.toMcpSummary(),
+            "chapter" to chapter.toMcpMap(book, includeCacheStatus = true, includeDetail = false),
+            "saved" to result.saved,
+            "changed" to result.changed,
+            "dry_run" to result.dryRun,
+            "deleted" to result.deleted,
+            "applied_edits" to appliedEdits,
+            "old_chars" to result.oldChars,
+            "new_chars" to result.newChars,
+            "old_sha256" to result.oldSha256,
+            "new_sha256" to result.newSha256,
+            "revision_id" to result.revisionId
+        )
+        if (editDetails.isNotEmpty()) normalized["edit_details"] = editDetails
+        if (result.dryRun) normalized["preview_content"] = result.newContent.limitText(600).text
+        return toolResult(
+            ok = true,
+            upstreamEndpoint = endpoint,
+            normalizedData = normalized,
+            warnings = result.warnings
+        )
+    }
+
+    private fun parseChapterTextEdits(arguments: JsonObject): List<ChapterTextEdit> {
+        val array = arguments.get("edits")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?: return emptyList()
+        return array.mapIndexed { index, element ->
+            require(element.isJsonObject) { "edits[$index] 必须是对象" }
+            val item = element.asJsonObject
+            val old = item.get("old").asStringOrNull()
+                ?: item.get("find").asStringOrNull()
+                ?: throw IllegalArgumentException("edits[$index].old is required")
+            val newValue = if (item.has("new")) item.get("new").asStringOrNull()
+            else if (item.has("replace")) item.get("replace").asStringOrNull()
+            else null
+            require(newValue != null) { "edits[$index].new is required (use empty string to delete)" }
+            val replaceAll = item.get("replace_all").asBooleanOrNull() ?: false
+            ChapterTextEdit(find = old, replace = newValue, replaceAll = replaceAll)
+        }
+    }
+
+    private fun listChapterRevisions(arguments: JsonObject): Map<String, Any?> {
+        val endpoint = "native://bookshelf/chapterRevisionList"
+        val book = resolveBook(arguments)
+            ?: return notFound(endpoint, "未找到书籍，请检查 work_key、book_url 或 name/author")
+        val chapterIndex = arguments.get("chapter_index").asIntOrNull()
+            ?: throw IllegalArgumentException("chapter_index is required")
+        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
+            ?: return notFound(endpoint, "未找到章节，请检查 chapter_index")
+        val limit = (arguments.get("limit").asIntOrNull() ?: 20).coerceIn(1, 100)
+        val revisions = ChapterContentEditService.listRevisions(book, chapter, limit)
+        return toolResult(
+            ok = true,
+            upstreamEndpoint = endpoint,
+            normalizedData = mapOf(
+                "book" to book.toMcpSummary(),
+                "chapter" to chapter.toMcpMap(book, includeCacheStatus = true, includeDetail = false),
+                "current_sha256" to BookHelp.getContent(book, chapter)?.sha256Hex(),
+                "revision_count" to revisions.size,
+                "revisions" to revisions.map { revision ->
+                    mapOf(
+                        "revision_id" to revision.revisionId,
+                        "created_at" to revision.createdAt,
+                        "action" to revision.action,
+                        "source" to revision.source,
+                        "note" to revision.note,
+                        "chapter_index" to revision.chapterIndex,
+                        "chapter_title" to revision.chapterTitle,
+                        "old_exists" to revision.oldExists,
+                        "old_chars" to revision.oldChars,
+                        "old_sha256" to revision.oldSha256,
+                        "new_chars" to revision.newChars,
+                        "new_sha256" to revision.newSha256
+                    )
+                }
+            )
+        )
+    }
+
+    private fun restoreChapterRevision(arguments: JsonObject): Map<String, Any?> {
+        val endpoint = "native://bookshelf/chapterRevisionRestore"
+        val book = resolveBook(arguments)
+            ?: return notFound(endpoint, "未找到书籍，请检查 work_key、book_url 或 name/author")
+        val chapterIndex = arguments.get("chapter_index").asIntOrNull()
+            ?: throw IllegalArgumentException("chapter_index is required")
+        val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
+            ?: return notFound(endpoint, "未找到章节，请检查 chapter_index")
+        val requestedRevisionId = arguments.get("revision_id").asStringOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val resolvedRevisionId = requestedRevisionId
+            ?: ChapterContentEditService.listRevisions(book, chapter, 1).firstOrNull()?.revisionId
+        if (resolvedRevisionId == null) {
+            return toolResult(
+                ok = false,
+                upstreamEndpoint = endpoint,
+                normalizedData = null,
+                warnings = listOf("该章节还没有可回滚的修订记录")
+            )
+        }
+        val dryRun = arguments.get("dry_run").asBooleanOrNull() ?: false
+        val result = try {
+            runBlocking(Dispatchers.IO) {
+                ChapterContentEditService.restore(
+                    book = book,
+                    chapter = chapter,
+                    revisionId = resolvedRevisionId,
+                    dryRun = dryRun,
+                    source = "mcp"
+                )
+            }
+        } catch (e: Throwable) {
+            return toolResult(
+                ok = false,
+                upstreamEndpoint = endpoint,
+                normalizedData = null,
+                warnings = listOf(e.localizedMessage ?: "章节正文回滚失败")
+            )
+        }
+        val normalized = linkedMapOf<String, Any?>(
+            "book" to book.toMcpSummary(),
+            "chapter" to chapter.toMcpMap(book, includeCacheStatus = true, includeDetail = false),
+            "restored_from_revision_id" to resolvedRevisionId,
+            "saved" to result.saved,
+            "changed" to result.changed,
+            "dry_run" to result.dryRun,
+            "deleted" to result.deleted,
+            "old_chars" to result.oldChars,
+            "new_chars" to result.newChars,
+            "old_sha256" to result.oldSha256,
+            "new_sha256" to result.newSha256,
+            "backup_revision_id" to result.revisionId
+        )
+        if (result.dryRun) normalized["preview_content"] = result.newContent.limitText(600).text
+        return toolResult(
+            ok = true,
+            upstreamEndpoint = endpoint,
+            normalizedData = normalized,
+            warnings = result.warnings
+        )
+    }
+
+    private fun multiSourceChapters(
+        arguments: JsonObject,
+        write: Boolean
+    ): Map<String, Any?> {
+        val endpoint = if (write) {
+            "native://bookshelf/multiSourceChaptersComplete"
+        } else {
+            "native://bookshelf/multiSourceChaptersPreview"
+        }
+        val book = resolveBook(arguments)
+            ?: return notFound(endpoint, "未找到书籍，请检查 work_key、book_url 或 name/author")
+        val selection = selectChapters(arguments, book, allowWholeBook = false)
+        val warnings = selection.warnings.toMutableList()
+        var chapters = selection.chapters
+        if (chapters.isEmpty()) {
+            val singleIndex = arguments.get("chapter_index").asIntOrNull()
+            if (singleIndex != null) {
+                val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, singleIndex)
+                if (chapter != null) {
+                    chapters = listOf(chapter)
+                } else {
+                    warnings.add("未找到章节 index=$singleIndex")
+                }
+            } else if (!selection.hasExplicitSelection) {
+                val currentChapter = appDb.bookChapterDao.getChapter(book.bookUrl, book.durChapterIndex)
+                if (currentChapter != null) {
+                    chapters = listOf(currentChapter)
+                    warnings.add("未指定章节，默认使用当前阅读章节 index=${currentChapter.index}")
+                }
+            }
+        }
+        if (chapters.isEmpty()) {
+            return toolResult(
+                ok = false,
+                upstreamEndpoint = endpoint,
+                normalizedData = null,
+                warnings = warnings + "未选择任何有效章节"
+            )
+        }
+        val writeRequested = if (write) arguments.get("write").asBooleanOrNull() ?: true else false
+        val onlyIncomplete = arguments.get("only_incomplete").asBooleanOrNull() ?: true
+        val minCompleteChars = (arguments.get("min_complete_chars").asIntOrNull() ?: 400)
+            .coerceIn(50, 100_000)
+        val maxSources = (arguments.get("max_sources").asIntOrNull() ?: 30)
+            .coerceIn(1, MultiSourceChapterCompleter.MAX_SOURCES_LIMIT)
+        val defaultConcurrency = AppConfig.threadCount.coerceIn(1, 8)
+        val concurrency = (arguments.get("concurrency").asIntOrNull() ?: defaultConcurrency)
+            .coerceIn(1, 16)
+        val perSourceTimeoutSeconds = (arguments.get("per_source_timeout_seconds").asIntOrNull() ?: 25)
+            .coerceIn(3, 120)
+        val timeoutSeconds = (arguments.get("timeout_seconds").asIntOrNull() ?: 90)
+            .coerceIn(5, 300)
+        val forceReplace = arguments.get("force_replace").asBooleanOrNull() ?: false
+        val options = MultiSourceChapterOptions(
+            onlyIncomplete = onlyIncomplete,
+            write = writeRequested,
+            minCompleteChars = minCompleteChars,
+            maxSources = maxSources,
+            concurrency = concurrency,
+            perSourceTimeoutMs = perSourceTimeoutSeconds * 1000L,
+            forceReplace = forceReplace
+        )
+        val policy = SourceInteractionPolicy(
+            blockDialogs = true,
+            blockMediaLaunches = true,
+            throwOnBlocked = true
+        )
+        val report = try {
+            runBlocking(Dispatchers.IO + policy) {
+                withTimeoutOrNull(timeoutSeconds * 1000L) {
+                    MultiSourceChapterCompleter.complete(book, chapters, options)
+                } ?: throw IllegalStateException(
+                    "多源章节补全超时（${timeoutSeconds}s），可减少 max_sources 或调大 timeout_seconds"
+                )
+            }
+        } catch (e: Throwable) {
+            return toolResult(
+                ok = false,
+                upstreamEndpoint = endpoint,
+                normalizedData = null,
+                warnings = warnings + (e.localizedMessage ?: "多源章节补全失败")
+            )
+        }
+        val reportMap = with(MultiSourceChapterCompleter) { report.toMcpMap() }
+        val writtenCount = report.results.count { it.action == "written" }
+        val wouldWriteCount = report.results.count { it.action == "would_write" }
+        val normalized = mapOf(
+            "book" to book.toMcpSummary(),
+            "write_requested" to writeRequested,
+            "chapters_selected" to chapters.size,
+            "written_count" to writtenCount,
+            "would_write_count" to wouldWriteCount,
+            "report" to reportMap
+        )
+        val allWarnings = warnings.toMutableList()
+        allWarnings.addAll(report.warnings)
+        if (!writeRequested) {
+            allWarnings.add("当前为预览模式，仅返回最佳候选，未写入章节正文")
+        }
+        return toolResult(
+            ok = true,
+            upstreamEndpoint = endpoint,
+            normalizedData = normalized,
+            warnings = allWarnings
         )
     }
 

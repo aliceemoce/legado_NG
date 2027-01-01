@@ -2,9 +2,9 @@
 id: bookshelf_management
 name: 书架管理
 description: 理解书架、图书、分组、阅读记录、缓存、书签、换源、角色卡和替换净化规则
-version: 8
+version: 9
 suggestions: 帮我整理下书架|分析我的阅读偏好|找出长期未读的书
-mcp_capabilities: bookshelf.query|bookshelf.manage_books|bookshelf.manage_groups|bookshelf.read_content|bookshelf.manage_cache|bookshelf.manage_bookmarks|bookshelf.manage_read_records|bookshelf.search_and_change_source|bookshelf.manage_characters|bookshelf.manage_replace_rules|book_source.query|book_source.search
+mcp_capabilities: bookshelf.query|bookshelf.manage_books|bookshelf.manage_groups|bookshelf.read_content|bookshelf.manage_cache|bookshelf.manage_bookmarks|bookshelf.manage_read_records|bookshelf.search_and_change_source|bookshelf.manage_characters|bookshelf.manage_replace_rules|bookshelf.edit_chapter|bookshelf.multi_source_chapters|book_source.query|book_source.search
 conversation_group: 书架管理
 conversation_title: 书架管理
 ---
@@ -48,6 +48,13 @@ conversation_title: 书架管理
 - `bookshelf_cache_download`：批量触发指定章节离线缓存；如果用户要求重新刷新缓存，传 `refresh_existing=true`。
 - `bookshelf_cache_clear`：清理指定章节缓存，或在用户明确要求时传 `clear_book=true` 清理整本书缓存。
 
+### 章节正文编辑与多源补全
+
+- `bookshelf_chapter_content_save`：修改指定章节正文并写回缓存。支持 `content` 全文替换或 `edits` 精确片段替换（二选一），建议传 `expected_sha256`（来自 `bookshelf_chapter_content_get` 的 `raw_content_sha256`），默认自动备份旧正文。
+- `bookshelf_chapter_revision_list` / `bookshelf_chapter_revision_restore`：查看章节修订并回滚到指定版本（省略版本号回滚最近一次）。
+- `bookshelf_multi_source_chapters_preview`：跨已启用文本源抓取目标章节候选，返回质量分、共识簇、来源和预览；不写正文。
+- `bookshelf_multi_source_chapters_complete`：与预览相同但会写回最佳可读候选并备份旧正文；`write=false` 可只预览。
+
 ### 书签和阅读记录
 
 - `bookshelf_bookmark_list` / `bookshelf_bookmark_get` / `bookshelf_bookmark_upsert` / `bookshelf_bookmark_delete`：管理书签。
@@ -77,7 +84,7 @@ conversation_title: 书架管理
 3. 用户只说“看看、分析、建议、怎么分、帮我想想”时，只做分析和建议，不要调用写入工具。
 4. 涉及写入工具时，先说明将影响哪些数据；用户明确同意后再调用写入、删除或 apply 类工具。
 5. 删除图书、删除非空分组、批量替换分组、删除角色卡和删除替换规则都属于高风险操作，必须列出影响对象后等待确认。
-6. 如果当前 MCP 工具不支持用户要求的动作，明确说明限制，并给出可手动执行的整理方案或建议后续需要新增的 MCP 能力。
+6. 用户要求修改章节正文或跨书源补全章节时，直接调用 `bookshelf_chapter_content_save`、`bookshelf_multi_source_chapters_preview` 或 `bookshelf_multi_source_chapters_complete` 执行并验证结果；仅当确无可用工具时才说明限制。
 
 ## 可用交互协议
 

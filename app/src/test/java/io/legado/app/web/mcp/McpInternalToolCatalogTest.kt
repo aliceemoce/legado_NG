@@ -116,6 +116,30 @@ class McpInternalToolCatalogTest {
         )
     }
 
+    @Test
+    fun chapterEditingAndMultiSourceToolsAreCataloguedWithWriteApproval() {
+        assertEquals(
+            setOf(
+                "bookshelf_chapter_content_save",
+                "bookshelf_chapter_revision_list",
+                "bookshelf_chapter_revision_restore"
+            ),
+            McpInternalToolCatalog.resolveToolNames(listOf("bookshelf.edit_chapter"))
+        )
+        assertEquals(
+            setOf(
+                "bookshelf_multi_source_chapters_preview",
+                "bookshelf_multi_source_chapters_complete"
+            ),
+            McpInternalToolCatalog.resolveToolNames(listOf("bookshelf.multi_source_chapters"))
+        )
+        assertEquals(McpToolSideEffect.READ, McpInternalToolCatalog.sideEffectOf("bookshelf_chapter_revision_list"))
+        assertEquals(McpToolSideEffect.READ, McpInternalToolCatalog.sideEffectOf("bookshelf_multi_source_chapters_preview"))
+        assertEquals(McpToolSideEffect.APP_WRITE, McpInternalToolCatalog.sideEffectOf("bookshelf_chapter_content_save"))
+        assertEquals(McpToolSideEffect.APP_WRITE, McpInternalToolCatalog.sideEffectOf("bookshelf_chapter_revision_restore"))
+        assertEquals(McpToolSideEffect.APP_WRITE, McpInternalToolCatalog.sideEffectOf("bookshelf_multi_source_chapters_complete"))
+    }
+
     companion object {
         private val EXPECTED_TOOL_NAMES = setOf(
             "legado_ping",
@@ -183,6 +207,11 @@ class McpInternalToolCatalogTest {
             "bookshelf_current_book_get",
             "bookshelf_chapter_list",
             "bookshelf_chapter_content_get",
+            "bookshelf_chapter_content_save",
+            "bookshelf_chapter_revision_list",
+            "bookshelf_chapter_revision_restore",
+            "bookshelf_multi_source_chapters_preview",
+            "bookshelf_multi_source_chapters_complete",
             "bookshelf_text_window_get",
             "bookshelf_chapter_snippets_get",
             "bookshelf_text_search",

@@ -203,6 +203,21 @@ object McpInternalToolCatalog {
                 "bookshelf_character_set_enabled"
             ),
             writeCapability(
+                id = "bookshelf.edit_chapter",
+                title = "编辑章节正文",
+                description = "修改章节正文、列出修订并回滚到历史版本",
+                "bookshelf_chapter_content_save",
+                "bookshelf_chapter_revision_list",
+                "bookshelf_chapter_revision_restore"
+            ),
+            writeCapability(
+                id = "bookshelf.multi_source_chapters",
+                title = "多书源补全章节",
+                description = "跨多个书源比较目标章节候选，预览或写回最完整的可读正文",
+                "bookshelf_multi_source_chapters_preview",
+                "bookshelf_multi_source_chapters_complete"
+            ),
+            writeCapability(
                 id = "bookshelf.manage_replace_rules",
                 title = "管理本书净化规则",
                 description = "查询、维护、应用或回滚本书替换规则",
@@ -429,6 +444,9 @@ object McpInternalToolCatalog {
         "bookshelf_replace_rule_set_enabled",
         "bookshelf_replace_rule_draft_upsert",
         "bookshelf_replace_rule_draft_apply",
+        "bookshelf_chapter_content_save",
+        "bookshelf_chapter_revision_restore",
+        "bookshelf_multi_source_chapters_complete",
         "settings_txt_toc_rule_upsert",
         "settings_txt_toc_rule_set_enabled",
         "settings_replace_rule_upsert",
