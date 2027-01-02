@@ -753,6 +753,7 @@ private fun AutoSourceRuleGroup(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AutoSourceThresholdRow(
     title: String,
