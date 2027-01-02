@@ -89,8 +89,11 @@ import io.legado.app.utils.toTimeAgo
 import java.text.NumberFormat
 import java.util.Locale
 
-private val BookshelfGridOuterEdge = 16.dp
-private val BookshelfGridItemInternalInset = 8.dp
+
+// 番茄小说《历史》书架页实测规格：封面高宽比 1.47、标题 15sp、进度 12sp、行间/列间按 24:20 比例
+private const val BookshelfCoverAspect = 1f / 1.47f
+private const val BookshelfGridVerticalGapRatio = 5f / 6f
+private val BookshelfGridTitleTopGap = 6.dp
 private val BookshelfListDetailsGap = 16.dp
 private val BookshelfSummaryIconPadding = 2.dp
 private val BookshelfSummaryTextSize = 13.sp
@@ -629,12 +632,14 @@ private fun BookshelfBookGrid(
     val state = rememberLazyGridState()
     val motion = rememberGridCoverMotion(coverOptions, state, columns, isEInk)
     val density = LocalDensity.current
-    val itemSpacing = with(density) { spacing.toDp() }
-    val edgeExtra = with(density) { 24.toDp() }
-    val horizontalContentPadding = (
-        BookshelfGridOuterEdge - itemSpacing - BookshelfGridItemInternalInset
-    ).coerceAtLeast(0.dp)
     val spanCount = columns.coerceIn(2, 6)
+    // 番茄龙网格：列间距 = spacing，行间距 = spacing × 0.833；每格左右各摊 1/列数 的列间距，其余作为页面左右留白
+    val columnGap = with(density) { spacing.toDp() }
+    val rowGap = columnGap * BookshelfGridVerticalGapRatio
+    val itemHorizontalPadding = columnGap / spanCount
+    val horizontalContentPadding = (columnGap - itemHorizontalPadding).coerceAtLeast(0.dp)
+    val verticalItemPadding = rowGap / 2
+    val edgeExtra = with(density) { 24.toDp() }
     val lastRowIndex = books.lastIndex / spanCount
     LaunchedEffect(scrollToTopToken) {
         if (scrollToTopToken > 0L) {
@@ -661,10 +666,10 @@ private fun BookshelfBookGrid(
                 columns = spanCount,
                 modifier = Modifier.animateItem(),
                 itemPadding = PaddingValues(
-                    start = itemSpacing,
-                    top = itemSpacing + if (rowIndex == 0) edgeExtra else 0.dp,
-                    end = itemSpacing,
-                    bottom = itemSpacing + if (rowIndex == lastRowIndex) edgeExtra else 0.dp,
+                    start = itemHorizontalPadding,
+                    top = verticalItemPadding + if (rowIndex == 0) edgeExtra else 0.dp,
+                    end = itemHorizontalPadding,
+                    bottom = verticalItemPadding + if (rowIndex == lastRowIndex) edgeExtra else 0.dp,
                 ),
                 showBookName = showBookName,
                 coverRadius = coverRadius,
@@ -717,7 +722,7 @@ private fun BookshelfGridBookItem(
                 onLongClick = onLongClick,
             )
             .padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.Start,
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),
@@ -726,7 +731,7 @@ private fun BookshelfGridBookItem(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(4.dp)
-                    .aspectRatio(3f / 4f)
+                    .aspectRatio(BookshelfCoverAspect)
                     .shelfCoverAnchor(anchor)
                     .then(layers?.book ?: Modifier)
                     .then(if (layers == null) Modifier.clip(RoundedCornerShape(imageRadius.coerceAtLeast(0).dp)) else Modifier),
@@ -788,20 +793,33 @@ private fun BookshelfGridBookItem(
             }
         }
         if (showBookName == 0) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(BookshelfGridTitleTopGap))
             Text(
                 text = book.name,
-                color = colorResource(R.color.primaryText),
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
+                color = Color(0xB2000000),
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
                 fontWeight = FontWeight(NgTheme.typography.contentNameWeight),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
+                textAlign = TextAlign.Start,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 30.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
+            val progressText = book.durChapterTitle
+            if (!progressText.isNullOrBlank()) {
+                Text(
+                    text = progressText,
+                    color = Color(0x66000000),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.Start,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -842,3 +860,4 @@ private fun BookshelfUnreadBadge(
         modifier = modifier,
     )
 }
+

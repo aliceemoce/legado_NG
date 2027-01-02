@@ -20,7 +20,6 @@ import io.legado.app.ui.design.theme.NgTheme
 import io.legado.app.R
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.utils.ColorUtils
-import io.legado.app.utils.getCompatColor
 
 /**
  * 等效复刻书架旧 BadgeView 的尺寸、圆角、色值与零值隐藏行为。
@@ -34,22 +33,23 @@ fun NgBookshelfUnreadBadge(
     if (count == 0) return
 
     val context = LocalContext.current
+    // 番茄书架角标：浅灰底 #E6E7EA + #B2000000 字、圆角 2dp；有新章节时仍用主题强调色
     val containerColorInt = if (highlight) {
         context.accentColor
     } else {
-        context.getCompatColor(R.color.darker_gray)
+        0xFFE6E7EA.toInt()
     }
-    val contentColor = if (ColorUtils.isColorLight(containerColorInt)) {
-        Color.Black
+    val contentColor = if (highlight) {
+        if (ColorUtils.isColorLight(containerColorInt)) Color.Black else Color.White
     } else {
-        Color.White
+        Color(0xB2000000)
     }
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
             .background(
                 color = Color(containerColorInt),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(2.dp),
             )
             .padding(horizontal = 5.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center,
@@ -61,9 +61,10 @@ fun NgBookshelfUnreadBadge(
             maxLines = 1,
             style = TextStyle(
                 fontFamily = NgTheme.fontFamily,
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
             ),
         )
     }
 }
+

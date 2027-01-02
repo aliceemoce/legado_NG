@@ -99,7 +99,8 @@ data class BookshelfLayoutProfile(
                 innerColumns = 4,
                 showBookName = 0,
                 coverRadius = DEFAULT_COVER_RADIUS,
-                spacing = 12,
+                // 番茄书架默认列间距 24dp（行间距按 24×5/6 计算）
+                spacing = 24,
                 showUnread = true,
                 showLastUpdateTime = false,
                 sort = 0,
