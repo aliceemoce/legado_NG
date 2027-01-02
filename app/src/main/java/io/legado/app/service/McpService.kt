@@ -168,6 +168,14 @@ class McpService : BaseService() {
             AppLog.put("MCP foreground service not allowed", e)
             e.printOnDebug()
             stopSelf()
+        } catch (e: Exception) {
+            // 部分受限 ROM（如华为 Android10 通知非法、Android14 未授通知权限）会抛出
+            // RemoteServiceException / CannotPostForegroundServiceNotificationException，
+            // 未在上面的白名单内。MCP 为可选旁路，startForeground 失败只记录并退出服务，
+            // 不得拖垮主进程。
+            AppLog.put("MCP foreground service failed", e)
+            e.printOnDebug()
+            stopSelf()
         }
     }
 }
