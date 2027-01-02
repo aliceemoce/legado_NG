@@ -405,7 +405,9 @@ object MultiSourceChapterCompleter {
     private fun isCompleteCurrent(eval: ChapterScoreOutput, minCompleteChars: Int): Boolean {
         val suspicious = "possible_anti_crawl_or_incomplete" in eval.flags ||
             "html_or_site_error_page" in eval.flags ||
-            "garbled_replacement_chars" in eval.flags
+            "garbled_replacement_chars" in eval.flags ||
+            "anti_crawl_image_slots" in eval.flags ||
+            "source_inline_markup" in eval.flags
         return eval.readable && !suspicious && eval.nonSpaceChars >= minCompleteChars
     }
 
@@ -448,7 +450,9 @@ object MultiSourceChapterCompleter {
         if (score.verdict == "REJECT") return false
         return "possible_anti_crawl_or_incomplete" !in score.flags &&
             "html_or_site_error_page" !in score.flags &&
-            "garbled_replacement_chars" !in score.flags
+            "garbled_replacement_chars" !in score.flags &&
+            "anti_crawl_image_slots" !in score.flags &&
+            "source_inline_markup" !in score.flags
     }
 
     private fun pickBest(candidates: List<ScoredChapterCandidate>): ScoredChapterCandidate? {
@@ -472,7 +476,9 @@ object MultiSourceChapterCompleter {
         if (options.forceReplace) return true
         val currentSuspicious = "possible_anti_crawl_or_incomplete" in current.flags ||
             "html_or_site_error_page" in current.flags ||
-            "garbled_replacement_chars" in current.flags
+            "garbled_replacement_chars" in current.flags ||
+            "anti_crawl_image_slots" in current.flags ||
+            "source_inline_markup" in current.flags
         if (currentSuspicious && best.score.verdict == "PASS") return true
         if (best.score.nonSpaceChars >= max(1, current.nonSpaceChars * 6 / 5) &&
             best.score.verdict == "PASS"

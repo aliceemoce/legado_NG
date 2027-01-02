@@ -63,4 +63,45 @@ class ChapterQualityScorerTest {
         assertTrue(current.nonSpaceChars >= 400)
         assertTrue(current.flags.isEmpty())
     }
+
+    @Test
+    fun detectsInlineImageSlotsAndIgnoresStandaloneImages() {
+        val inlineLine = "士们神<img src=\"http://x/a.png\">各异地目睹着百人<img src=\"http://x/b.png\">战的战场。"
+        val inlineBody = inlineLine.repeat(20)
+        val standaloneBody = "这是一段足够长的正常正文，用来代表没有字图防盗的章节内容。".repeat(20) +
+            "\n<img src=\"http://x/pic.png\">\n"
+        val results = ChapterQualityScorer.score(
+            listOf(
+                ChapterScoreInput("inline", inlineBody, "title_exact"),
+                ChapterScoreInput("standalone", standaloneBody, "title_exact")
+            )
+        ).associateBy { it.id }
+
+        assertTrue("anti_crawl_image_slots" in results.getValue("inline").flags)
+        assertFalse("anti_crawl_image_slots" in results.getValue("standalone").flags)
+    }
+
+    @Test
+    fun detectsBoldAndBigMarkupButNotColor() {
+        val markupBody = "<b>加粗正文</b><strong>强调正文</strong><big>放大正文</big>正文内容。".repeat(20)
+        val colorBody = "<font color=\"#8b4513\">棕色对白</font><span color=\"red\">其它文字内容。</span>".repeat(20)
+        val results = ChapterQualityScorer.score(
+            listOf(
+                ChapterScoreInput("markup", markupBody, "title_exact"),
+                ChapterScoreInput("color", colorBody, "title_exact")
+            )
+        ).associateBy { it.id }
+
+        assertTrue("source_inline_markup" in results.getValue("markup").flags)
+        assertFalse("source_inline_markup" in results.getValue("color").flags)
+    }
+
+    @Test
+    fun cleanBodyHasNoNewFlags() {
+        val body = "这是一段足够长的正常正文内容，用来代表干净完整的章节。".repeat(60)
+        val current = ChapterQualityScorer.evaluateCurrent(body)!!
+        assertTrue(current.readable)
+        assertFalse("anti_crawl_image_slots" in current.flags)
+        assertFalse("source_inline_markup" in current.flags)
+    }
 }

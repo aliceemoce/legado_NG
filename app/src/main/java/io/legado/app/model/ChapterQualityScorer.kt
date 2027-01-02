@@ -29,6 +29,45 @@ object ChapterQualityScorer {
     private val htmlTagRegex = Regex("(?is)<[^>]{0,2000}>")
     private val compactRegex = Regex("[\\s\\p{P}\\p{S}]+")
 
+    private val imgRegex = Regex("<img[^>]*>", RegexOption.IGNORE_CASE)
+    private val hanRegex = Regex("\\p{sc=Han}")
+    private val boldBigTagRegex = Regex("<(?:b|strong|big|h[1-6])\\b[^>]*>", RegexOption.IGNORE_CASE)
+
+    /** 句内字图防盗占位的最小绝对数量，避免零星句中插图误判 */
+    private const val MIN_INLINE_IMAGE_SLOTS = 8
+    /** 句内 img 占全部 img 的最低比例 */
+    private const val MIN_INLINE_IMAGE_RATIO = 0.6
+    /** 句内 img 占汉字数的最低密度 */
+    private const val MIN_INLINE_IMAGE_DENSITY = 0.02
+    /** 成片加粗/放大排版标签残留的最小数量 */
+    private const val MIN_INLINE_MARKUP_TAGS = 3
+
+    private data class ImageSlotStats(
+        val hanCount: Int,
+        val totalImgs: Int,
+        val inlineImgs: Int,
+        val standaloneImgs: Int
+    )
+
+    private fun analyzeImageSlots(content: String): ImageSlotStats {
+        var totalImgs = 0
+        var inlineImgs = 0
+        var standaloneImgs = 0
+        content.split('\n').forEach { line ->
+            val imgs = imgRegex.findAll(line).count()
+            if (imgs == 0) return@forEach
+            totalImgs += imgs
+            val rest = imgRegex.replace(line, "")
+            if (hanRegex.containsMatchIn(rest)) {
+                inlineImgs += imgs
+            } else {
+                standaloneImgs += imgs
+            }
+        }
+        val hanCount = hanRegex.findAll(content).count()
+        return ImageSlotStats(hanCount, totalImgs, inlineImgs, standaloneImgs)
+    }
+
     private val antiCrawlMarkers = listOf(
         "正在手打中",
         "请稍候",
@@ -78,6 +117,18 @@ object ChapterQualityScorer {
         val lower = content.lowercase()
         if (htmlOrErrorMarkers.any { lower.contains(it) }) {
             flags.add("html_or_site_error_page")
+        }
+        val slots = analyzeImageSlots(content)
+        if (slots.hanCount > 0 &&
+            slots.inlineImgs >= MIN_INLINE_IMAGE_SLOTS &&
+            slots.totalImgs > 0 &&
+            slots.inlineImgs.toDouble() / slots.totalImgs >= MIN_INLINE_IMAGE_RATIO &&
+            slots.inlineImgs.toDouble() / slots.hanCount >= MIN_INLINE_IMAGE_DENSITY
+        ) {
+            flags.add("anti_crawl_image_slots")
+        }
+        if (boldBigTagRegex.findAll(content).count() >= MIN_INLINE_MARKUP_TAGS) {
+            flags.add("source_inline_markup")
         }
         if (!ContentReadability.isReadable(content)) {
             flags.add("not_readable")
@@ -163,6 +214,8 @@ object ChapterQualityScorer {
                 "html_or_site_error_page" !in flags &&
                     "possible_anti_crawl_or_incomplete" !in flags &&
                     "garbled_replacement_chars" !in flags &&
+                    "anti_crawl_image_slots" !in flags &&
+                    "source_inline_markup" !in flags &&
                     readableByIndex[index]
             }
         }
@@ -223,6 +276,8 @@ object ChapterQualityScorer {
             if ("garbled_replacement_chars" in flags) score -= 25
             if ("possible_anti_crawl_or_incomplete" in flags) score -= 30
             if ("html_or_site_error_page" in flags) score -= 45
+            if ("anti_crawl_image_slots" in flags) score -= 30
+            if ("source_inline_markup" in flags) score -= 25
             if (!readable) score -= 40
             val clamped = score.coerceIn(0, 100)
             ChapterScoreOutput(
@@ -250,6 +305,8 @@ object ChapterQualityScorer {
         if ("garbled_replacement_chars" in flags) score -= 25
         if ("possible_anti_crawl_or_incomplete" in flags) score -= 30
         if ("html_or_site_error_page" in flags) score -= 45
+        if ("anti_crawl_image_slots" in flags) score -= 30
+        if ("source_inline_markup" in flags) score -= 25
         if ("not_readable" in flags) score -= 40
         if (matchType == "title_exact") score += 10
         return score.coerceIn(0, 100)
