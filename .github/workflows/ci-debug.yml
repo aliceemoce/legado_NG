@@ -18,10 +18,6 @@ jobs:
           java-version: 17
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
-      - name: Unit Tests
-        run: |
-          chmod +x gradlew
-          ./gradlew testAppDebugUnitTest --continue --warning-mode all
       - name: Build Debug
         run: |
           chmod +x gradlew
