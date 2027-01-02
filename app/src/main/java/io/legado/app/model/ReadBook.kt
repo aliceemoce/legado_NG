@@ -82,6 +82,8 @@ object ReadBook : CoroutineScope by MainScope() {
     var callBack: CallBack? = null
     @Volatile
     var contentLoadFailedListener: ((Book, BookChapter) -> Unit)? = null
+    /** 当前章正文加载成功后的质量回调，用于按自动换源规则判定是否换源。 */
+    var contentQualityListener: ((Book, BookChapter, String) -> Unit)? = null
     var inBookshelf = false
     var chapterSize = 0
     var simulatedChapterSize = 0
@@ -1100,6 +1102,16 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     /**
+     * 正文质量回调：只在当前章、在线书、且内容不是失败/占位页时触发，
+     * 失败页仍走 [contentLoadFailedListener] 那条既有链路。
+     */
+    private fun notifyContentQuality(book: Book, chapter: BookChapter, content: String) {
+        if (book.isLocal || chapter.index != durChapterIndex) return
+        if (ContentReadability.isFailureOrPlaceholder(content)) return
+        contentQualityListener?.invoke(book, chapter, content)
+    }
+
+    /**
      * 内容加载完成
      */
     @Synchronized
@@ -1120,6 +1132,7 @@ object ReadBook : CoroutineScope by MainScope() {
             return
         }
         notifyContentLoadFailed(book, chapter, content)
+        notifyContentQuality(book, chapter, content)
         chapterLoadingJobs[chapter.index]?.cancel()
         val job = Coroutine.async(this, start = CoroutineStart.LAZY) {
             val startup = if (book.isEpub) io.legado.app.ui.book.read.epub.EpubStartupTiming("content-prepare-${chapter.index}") else null

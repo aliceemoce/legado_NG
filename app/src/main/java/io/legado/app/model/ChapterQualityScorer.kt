@@ -33,14 +33,10 @@ object ChapterQualityScorer {
     private val hanRegex = Regex("\\p{sc=Han}")
     private val boldBigTagRegex = Regex("<(?:b|strong|big|h[1-6])\\b[^>]*>", RegexOption.IGNORE_CASE)
 
-    /** 句内字图防盗占位的最小绝对数量，避免零星句中插图误判 */
-    private const val MIN_INLINE_IMAGE_SLOTS = 8
     /** 句内 img 占全部 img 的最低比例 */
     private const val MIN_INLINE_IMAGE_RATIO = 0.6
     /** 句内 img 占汉字数的最低密度 */
     private const val MIN_INLINE_IMAGE_DENSITY = 0.02
-    /** 成片加粗/放大排版标签残留的最小数量 */
-    private const val MIN_INLINE_MARKUP_TAGS = 3
 
     private data class ImageSlotStats(
         val hanCount: Int,
@@ -106,28 +102,42 @@ object ChapterQualityScorer {
         return compactRegex.replace(content, "").lowercase()
     }
 
-    fun detectFlags(content: String, nonSpace: Int): List<String> {
+    fun detectFlags(
+        content: String,
+        nonSpace: Int,
+        rules: SourceSwitchRules = SourceSwitchRules.DEFAULT,
+    ): List<String> {
         val flags = ArrayList<String>()
-        if (nonSpace == 0) flags.add("empty")
-        else if (nonSpace < 120) flags.add("very_short")
-        if (content.count { it == '\uFFFD' } > 3) flags.add("garbled_replacement_chars")
-        if (antiCrawlMarkers.any { content.contains(it) }) {
+        if (nonSpace == 0) {
+            flags.add("empty")
+        } else if (rules.chapterTooShort.enabled && nonSpace < rules.chapterTooShort.threshold) {
+            flags.add("very_short")
+        }
+        if (rules.garbled.enabled &&
+            content.count { it == '\uFFFD' } > rules.garbled.threshold
+        ) {
+            flags.add("garbled_replacement_chars")
+        }
+        if (rules.antiCrawlText.enabled && antiCrawlMarkers.any { content.contains(it) }) {
             flags.add("possible_anti_crawl_or_incomplete")
         }
         val lower = content.lowercase()
-        if (htmlOrErrorMarkers.any { lower.contains(it) }) {
+        if (rules.errorPage.enabled && htmlOrErrorMarkers.any { lower.contains(it) }) {
             flags.add("html_or_site_error_page")
         }
         val slots = analyzeImageSlots(content)
-        if (slots.hanCount > 0 &&
-            slots.inlineImgs >= MIN_INLINE_IMAGE_SLOTS &&
+        if (rules.imageSlots.enabled &&
+            slots.hanCount > 0 &&
+            slots.inlineImgs >= rules.imageSlots.threshold &&
             slots.totalImgs > 0 &&
             slots.inlineImgs.toDouble() / slots.totalImgs >= MIN_INLINE_IMAGE_RATIO &&
             slots.inlineImgs.toDouble() / slots.hanCount >= MIN_INLINE_IMAGE_DENSITY
         ) {
             flags.add("anti_crawl_image_slots")
         }
-        if (boldBigTagRegex.findAll(content).count() >= MIN_INLINE_MARKUP_TAGS) {
+        if (rules.inlineMarkup.enabled &&
+            boldBigTagRegex.findAll(content).count() >= rules.inlineMarkup.threshold
+        ) {
             flags.add("source_inline_markup")
         }
         if (!ContentReadability.isReadable(content)) {
@@ -136,10 +146,13 @@ object ChapterQualityScorer {
         return flags
     }
 
-    fun evaluateCurrent(content: String?): ChapterScoreOutput? {
+    fun evaluateCurrent(
+        content: String?,
+        rules: SourceSwitchRules = SourceSwitchRules.DEFAULT,
+    ): ChapterScoreOutput? {
         if (content == null) return null
         val nonSpace = nonSpaceCount(content)
-        val flags = detectFlags(content, nonSpace)
+        val flags = detectFlags(content, nonSpace, rules)
         val readable = "not_readable" !in flags && "empty" !in flags
         return ChapterScoreOutput(
             id = "current",
@@ -154,11 +167,14 @@ object ChapterQualityScorer {
         )
     }
 
-    fun score(inputs: List<ChapterScoreInput>): List<ChapterScoreOutput> {
+    fun score(
+        inputs: List<ChapterScoreInput>,
+        rules: SourceSwitchRules = SourceSwitchRules.DEFAULT,
+    ): List<ChapterScoreOutput> {
         if (inputs.isEmpty()) return emptyList()
         val nonSpaceByIndex = inputs.map { nonSpaceCount(it.content) }
         val flagsByIndex = inputs.mapIndexed { index, input ->
-            detectFlags(input.content, nonSpaceByIndex[index])
+            detectFlags(input.content, nonSpaceByIndex[index], rules)
         }
         val readableByIndex = inputs.indices.map { index ->
             "not_readable" !in flagsByIndex[index] && "empty" !in flagsByIndex[index]

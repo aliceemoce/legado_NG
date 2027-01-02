@@ -24,6 +24,7 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadBottomTool
 import io.legado.app.help.config.ReadBottomToolbarSettings
 import io.legado.app.model.ReadBook
+import io.legado.app.model.SourceSwitchRules
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.ReadCatalogDialog
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
@@ -275,8 +276,27 @@ class MoreConfigDialog : ReadSettingsDialogFragment() {
         },
         onThresholdChanged = ::changeThreshold,
         onPageKeysChanged = ::savePageKeys,
+        onAutoSourceRuleToggle = ::changeAutoSourceRuleToggle,
+        onAutoSourceRuleThreshold = ::changeAutoSourceRuleThreshold,
+        onAutoSourceRulesReset = ::resetAutoSourceRules,
         pageKeyCapture = pageKeyCapture,
     )
+
+    private fun changeAutoSourceRuleToggle(id: String, enabled: Boolean) {
+        AppConfig.autoChangeSourceRules = AppConfig.autoChangeSourceRules.withEnabled(id, enabled)
+        screenState = screenState?.copy(autoSourceRules = AppConfig.autoChangeSourceRules)
+    }
+
+    private fun changeAutoSourceRuleThreshold(id: String, threshold: Int) {
+        AppConfig.autoChangeSourceRules =
+            AppConfig.autoChangeSourceRules.withThreshold(id, threshold)
+        screenState = screenState?.copy(autoSourceRules = AppConfig.autoChangeSourceRules)
+    }
+
+    private fun resetAutoSourceRules() {
+        AppConfig.autoChangeSourceRules = SourceSwitchRules.DEFAULT
+        screenState = screenState?.copy(autoSourceRules = AppConfig.autoChangeSourceRules)
+    }
 
     private fun savePageKeys(prevKeys: String, nextKeys: String) {
         requireContext().savePageKeyBindings(PageKeyBindings(prevKeys, nextKeys))
@@ -441,6 +461,7 @@ class MoreConfigDialog : ReadSettingsDialogFragment() {
             pageAnim = ReadBook.pageAnim(),
             pageEffect = ReadBookConfig.pageEffect,
             pageEffectSpeed = ReadBookConfig.pageEffectSpeed,
+            autoSourceRules = AppConfig.autoChangeSourceRules,
         )
     }
 

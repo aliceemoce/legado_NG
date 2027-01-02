@@ -7,6 +7,7 @@ import io.legado.app.BuildConfig
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.model.ReadingRecordTracker
+import io.legado.app.model.SourceSwitchRules
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
@@ -825,6 +826,14 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val autoChangeSource: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.autoChangeSource, true)
+
+    var autoChangeSourceRules: SourceSwitchRules
+        get() = SourceSwitchRules.fromJson(
+            appCtx.getPrefString(PreferKey.autoChangeSourceRules)
+        )
+        set(value) {
+            appCtx.putPrefString(PreferKey.autoChangeSourceRules, value.toJson())
+        }
 
     var changeSourceLoadInfo: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.changeSourceLoadInfo)

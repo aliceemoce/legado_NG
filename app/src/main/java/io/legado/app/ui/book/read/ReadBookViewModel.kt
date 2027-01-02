@@ -35,6 +35,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.BookCacheManager
+import io.legado.app.model.ChapterQualityScorer
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
@@ -100,6 +101,10 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     private val contentLoadFailedHandler: (Book, BookChapter) -> Unit = { book, chapter ->
         onContentLoadFailed(book, chapter)
     }
+    private val contentQualityHandler: (Book, BookChapter, String) -> Unit = { book, chapter, content ->
+        onContentQualitySuspect(book, chapter, content)
+    }
+    private var lastQualityTriggerKey: String? = null
     private var enterReplaceRuleResetBookUrl: String? = null
     private var enterReplaceRuleResetScheduled = false
     private var enterReplaceRuleResetDone = false
@@ -237,9 +242,11 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 autoChangeFailedOrigins.clear()
                 autoChangeAttemptCount = 0
                 autoChangeBookKey = bookKey
+                lastQualityTriggerKey = null
             }
         }
         ReadBook.contentLoadFailedListener = contentLoadFailedHandler
+        ReadBook.contentQualityListener = contentQualityHandler
     }
 
     private fun prepareReplaceRuleResetOnEnter(book: Book) {
@@ -463,6 +470,29 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         if (!AppConfig.autoChangeSource || !book.isOnLineTxt) return
         if (ReadBook.book?.bookUrl != book.bookUrl || readingRecordBookKey != book.bookUrl) return
         if (chapter.index != ReadBook.durChapterIndex) return
+        autoChangeSource(book.name, book.author, book, chapter)
+    }
+
+    /**
+     * 正文命中自动换源规则：按规则集判定当前章，命中就复用既有换源链路换到正文可读的书源。
+     * 同书同章只触发一次，避免渲染流程反复发起换源。
+     */
+    private fun onContentQualitySuspect(book: Book, chapter: BookChapter, content: String) {
+        if (!AppConfig.autoChangeSource || !book.isOnLineTxt) return
+        if (ReadBook.book?.bookUrl != book.bookUrl || readingRecordBookKey != book.bookUrl) return
+        if (chapter.index != ReadBook.durChapterIndex) return
+        val rules = AppConfig.autoChangeSourceRules
+        val flags = ChapterQualityScorer.detectFlags(
+            content,
+            ChapterQualityScorer.nonSpaceCount(content),
+            rules,
+        )
+        if (flags.none { it in rules.triggerFlags() }) return
+        val triggerKey = "${book.bookUrl}\u0000${chapter.index}"
+        synchronized(autoChangeLock) {
+            if (lastQualityTriggerKey == triggerKey) return
+            lastQualityTriggerKey = triggerKey
+        }
         autoChangeSource(book.name, book.author, book, chapter)
     }
 

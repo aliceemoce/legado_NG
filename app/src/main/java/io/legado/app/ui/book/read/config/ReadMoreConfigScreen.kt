@@ -66,6 +66,7 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.help.config.PageKeyBindings
 import io.legado.app.help.config.ReadBottomTool
 import io.legado.app.help.config.ReadBottomToolbarSettings
+import io.legado.app.model.SourceSwitchRules
 import io.legado.app.ui.book.read.ReadDrawerStyle
 import io.legado.app.ui.book.read.readFloatingGlassStyle
 import io.legado.app.ui.design.components.compose.NgDrawerDragHandle
@@ -86,6 +87,9 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 
 internal const val PAGE_TOUCH_SLOP_MAX = 9999
 internal const val PAGE_TOUCH_CLICK_MAX = 399
+internal const val AUTO_RULE_MAX_SHORT_CHARS = 1000
+internal const val AUTO_RULE_MAX_IMAGE_SLOTS = 60
+internal const val AUTO_RULE_MAX_MARKUP_TAGS = 30
 
 internal object ReadMoreConfigKeys {
     const val CLICK_REGIONAL_CONFIG = "clickRegionalConfig"
@@ -106,6 +110,7 @@ internal data class ReadMoreConfigUiState(
     val pageAnim: Int,
     val pageEffect: ReadPageEffect = ReadPageEffect.CURL,
     val pageEffectSpeed: Float = 1f,
+    val autoSourceRules: SourceSwitchRules = SourceSwitchRules.DEFAULT,
 ) {
     fun boolean(key: String): Boolean = booleans[key] == true
 
@@ -126,6 +131,9 @@ internal data class ReadMoreConfigActions(
     val pageKeyCapture: PageKeyCaptureController,
     val onEffectChanged: (ReadPageEffect) -> Unit = {},
     val onEffectSpeedChanged: (Float) -> Unit = {},
+    val onAutoSourceRuleToggle: (String, Boolean) -> Unit = { _, _ -> },
+    val onAutoSourceRuleThreshold: (String, Int) -> Unit = { _, _ -> },
+    val onAutoSourceRulesReset: () -> Unit = {},
 )
 
 @Composable
@@ -615,6 +623,209 @@ private fun ContentSettingsGroups(
                 options = state.options(PreferKey.clickImgWay),
                 onSelected = { actions.onValueChanged(PreferKey.clickImgWay, it) },
             )
+        }
+    }
+    if (state.boolean(PreferKey.autoChangeSource)) {
+        Spacer(Modifier.height(12.dp))
+        AutoSourceRuleGroup(state = state, actions = actions)
+    }
+}
+
+/**
+ * 自动换源规则：正文命中哪条规则就换源。
+ * 全部复用阅读设置既有组件（NgFormGroup + SwitchSettingRow + 折叠阈值行），不另造卡片。
+ */
+@Composable
+private fun AutoSourceRuleGroup(
+    state: ReadMoreConfigUiState,
+    actions: ReadMoreConfigActions,
+) {
+    val rules = state.autoSourceRules
+    NgFormGroup(stringResource(R.string.auto_change_source_rules)) {
+        MoreConfigRow {
+            SwitchSettingRow(
+                title = stringResource(R.string.auto_rule_too_short),
+                summary = stringResource(R.string.auto_rule_too_short_summary),
+                checked = rules.chapterTooShort.enabled,
+                onCheckedChange = {
+                    actions.onAutoSourceRuleToggle(SourceSwitchRules.ID_CHAPTER_TOO_SHORT, it)
+                },
+            )
+        }
+        if (rules.chapterTooShort.enabled) {
+            NgFormGroupDivider()
+            AutoSourceThresholdRow(
+                title = stringResource(R.string.auto_rule_threshold_chars),
+                value = rules.chapterTooShort.threshold,
+                maxValue = AUTO_RULE_MAX_SHORT_CHARS,
+                label = { stringResource(R.string.auto_rule_value_chars, it) },
+                onValueChanged = {
+                    actions.onAutoSourceRuleThreshold(SourceSwitchRules.ID_CHAPTER_TOO_SHORT, it)
+                },
+            )
+        }
+        NgFormGroupDivider()
+        MoreConfigRow {
+            SwitchSettingRow(
+                title = stringResource(R.string.auto_rule_garbled),
+                summary = stringResource(R.string.auto_rule_garbled_summary),
+                checked = rules.garbled.enabled,
+                onCheckedChange = {
+                    actions.onAutoSourceRuleToggle(SourceSwitchRules.ID_GARBLED, it)
+                },
+            )
+        }
+        NgFormGroupDivider()
+        MoreConfigRow {
+            SwitchSettingRow(
+                title = stringResource(R.string.auto_rule_anti_crawl_text),
+                summary = stringResource(R.string.auto_rule_anti_crawl_text_summary),
+                checked = rules.antiCrawlText.enabled,
+                onCheckedChange = {
+                    actions.onAutoSourceRuleToggle(SourceSwitchRules.ID_ANTI_CRAWL_TEXT, it)
+                },
+            )
+        }
+        NgFormGroupDivider()
+        MoreConfigRow {
+            SwitchSettingRow(
+                title = stringResource(R.string.auto_rule_error_page),
+                summary = stringResource(R.string.auto_rule_error_page_summary),
+                checked = rules.errorPage.enabled,
+                onCheckedChange = {
+                    actions.onAutoSourceRuleToggle(SourceSwitchRules.ID_ERROR_PAGE, it)
+                },
+            )
+        }
+        NgFormGroupDivider()
+        MoreConfigRow {
+            SwitchSettingRow(
+                title = stringResource(R.string.auto_rule_image_slots),
+                summary = stringResource(R.string.auto_rule_image_slots_summary),
+                checked = rules.imageSlots.enabled,
+                onCheckedChange = {
+                    actions.onAutoSourceRuleToggle(SourceSwitchRules.ID_IMAGE_SLOTS, it)
+                },
+            )
+        }
+        if (rules.imageSlots.enabled) {
+            NgFormGroupDivider()
+            AutoSourceThresholdRow(
+                title = stringResource(R.string.auto_rule_threshold_images),
+                value = rules.imageSlots.threshold,
+                maxValue = AUTO_RULE_MAX_IMAGE_SLOTS,
+                label = { stringResource(R.string.auto_rule_value_images, it) },
+                onValueChanged = {
+                    actions.onAutoSourceRuleThreshold(SourceSwitchRules.ID_IMAGE_SLOTS, it)
+                },
+            )
+        }
+        NgFormGroupDivider()
+        MoreConfigRow {
+            SwitchSettingRow(
+                title = stringResource(R.string.auto_rule_inline_markup),
+                summary = stringResource(R.string.auto_rule_inline_markup_summary),
+                checked = rules.inlineMarkup.enabled,
+                onCheckedChange = {
+                    actions.onAutoSourceRuleToggle(SourceSwitchRules.ID_INLINE_MARKUP, it)
+                },
+            )
+        }
+        if (rules.inlineMarkup.enabled) {
+            NgFormGroupDivider()
+            AutoSourceThresholdRow(
+                title = stringResource(R.string.auto_rule_threshold_markup),
+                value = rules.inlineMarkup.threshold,
+                maxValue = AUTO_RULE_MAX_MARKUP_TAGS,
+                label = { stringResource(R.string.auto_rule_value_markup, it) },
+                onValueChanged = {
+                    actions.onAutoSourceRuleThreshold(SourceSwitchRules.ID_INLINE_MARKUP, it)
+                },
+            )
+        }
+        NgFormGroupDivider()
+        MoreConfigRow {
+            ActionSettingRow(
+                title = stringResource(R.string.auto_rule_reset),
+                onClick = actions.onAutoSourceRulesReset,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoSourceThresholdRow(
+    title: String,
+    value: Int,
+    maxValue: Int,
+    label: @Composable (Int) -> String,
+    onValueChanged: (Int) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val draft = rememberSaveable(maxValue) { mutableIntStateOf(value.coerceIn(1, maxValue)) }
+    val committed = remember(maxValue) { mutableIntStateOf(value.coerceIn(1, maxValue)) }
+    val currentOnValueChanged = rememberUpdatedState(onValueChanged)
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val contentColor = Color(NgTheme.colors.onSurface)
+
+    LaunchedEffect(value, maxValue) {
+        val updated = value.coerceIn(1, maxValue)
+        if (updated != committed.intValue) {
+            committed.intValue = updated
+            draft.intValue = updated
+        }
+    }
+
+    fun commit() {
+        val selected = draft.intValue.coerceIn(1, maxValue)
+        if (selected != committed.intValue) {
+            committed.intValue = selected
+            currentOnValueChanged.value(selected)
+        }
+    }
+
+    DisposableEffect(maxValue) {
+        onDispose { commit() }
+    }
+
+    Column(Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView)) {
+        MoreConfigRow {
+            EditorNavigationRow(
+                title = title,
+                summary = label(draft.intValue),
+                color = contentColor,
+                expanded = expanded,
+                rowHeight = 48.dp,
+                arrowVariant = EditorNavigationArrowVariant.RIGHT_TO_DOWN,
+                onClick = {
+                    if (expanded) commit()
+                    expanded = !expanded
+                },
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
+                NgSlider(
+                    value = draft.intValue.toFloat(),
+                    onValueChange = { draft.intValue = it.roundToInt().coerceIn(1, maxValue) },
+                    valueRange = 1f..maxValue.toFloat(),
+                    steps = (maxValue - 1).coerceAtLeast(0),
+                    visualSteps = 0,
+                    variant = NgSliderVariant.CONTINUOUS,
+                    onValueChangeFinished = { commit() },
+                    modifier = Modifier.semantics { contentDescription = title },
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(label(1), color = contentColor.copy(alpha = 0.65f), fontSize = 12.sp)
+                    Text(label(maxValue), color = contentColor.copy(alpha = 0.65f), fontSize = 12.sp)
+                }
+            }
+        }
+    }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            delay(250)
+            bringIntoView.bringIntoView()
         }
     }
 }

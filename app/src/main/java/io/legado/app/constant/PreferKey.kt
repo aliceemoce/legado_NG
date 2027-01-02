@@ -227,6 +227,7 @@ object PreferKey {
     const val showBrightnessView = "showBrightnessView"
     const val autoClearExpired = "autoClearExpired"
     const val autoChangeSource = "autoChangeSource"
+    const val autoChangeSourceRules = "autoChangeSourceRules"
     const val importKeepName = "importKeepName"
     const val importKeepGroup = "importKeepGroup"
     const val screenOrientation = "screenOrientation"
