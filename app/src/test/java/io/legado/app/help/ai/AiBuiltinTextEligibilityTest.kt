@@ -6,7 +6,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import com.sun.net.httpserver.HttpServer
 import io.legado.app.R
 import io.legado.app.data.entities.Book
 import io.legado.app.ui.book.info.BookAiAssistantLauncher
@@ -19,8 +18,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import splitties.init.injectAsAppCtx
-import java.net.InetSocketAddress
+import java.io.BufferedInputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
+import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -50,37 +54,122 @@ class AiBuiltinTextEligibilityTest {
     fun missingAndRestoredKeyInChapterPurificationAndCharacterCards() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Application>().also { it.injectAsAppCtx() }
         val requests = LinkedBlockingQueue<Triple<String, String?, Boolean>>()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat/completions") { exchange ->
-            val body = JsonParser.parseString(exchange.requestBody.bufferedReader().use { it.readText() }).asJsonObject
-            val id = body.get("model").asString
-            requests.add(Triple(id, exchange.requestHeaders.getFirst("Authorization"), (body.getAsJsonArray("tools")?.size() ?: 0) > 0))
-            val content = if (id == "manual-text" && body.isPurifyReviewRequest()) {
-                """{"additional":[]}"""
-            } else if (id == "manual-text") {
-                """{"rules":[{"type":"ad","id":2,"old":"本书由某小说群整理，请下载后删除。","new":""}]}"""
-            } else {
-                "| 姓名 | 人物介绍 |\n| --- | --- |\n| 阿雪 | 阿雪住在山脚。 |"
-            }
-            val message = JsonObject().apply { addProperty("role", "assistant"); addProperty("content", content) }
-            val choice = JsonObject().apply { add("message", message); addProperty("finish_reason", "stop") }
-            val response = JsonObject().apply {
-                addProperty("model", id)
-                add("choices", JsonArray().apply { add(choice) })
-            }.toString().toByteArray()
-            exchange.responseHeaders.set("Content-Type", "application/json")
-            exchange.sendResponseHeaders(200, response.size.toLong())
-            exchange.responseBody.use { it.write(response) }
-        }
-        server.start()
+        val server = StubChatServer(requests)
         try {
-            verifyBuiltinTextRecovery(context, "http://127.0.0.1:${server.address.port}/v1")
+            verifyBuiltinTextRecovery(context, "http://127.0.0.1:${server.port}/v1")
             val chapter = Triple("manual-text", "Bearer fixture-key", false)
             val card = Triple("catalog-tools", "Bearer fixture-key", true)
             // 每次检查都包含章节初审、复核和角色卡生成。
             assertEquals(listOf(chapter, chapter, card, chapter, chapter, card), requests.toList())
         } finally {
-            server.stop(0)
+            server.close()
+        }
+    }
+}
+
+/**
+ * 监听 127.0.0.1 的最小 OpenAI 兼容服务。
+ * 本地单测跑在 Android 单元测试类路径上，取不到 com.sun.net.httpserver，所以用 ServerSocket 自建桩。
+ */
+private class StubChatServer(
+    private val requests: LinkedBlockingQueue<Triple<String, String?, Boolean>>,
+) : AutoCloseable {
+
+    private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+
+    val port: Int
+        get() = serverSocket.localPort
+
+    private val worker = thread(name = "stub-chat-server", isDaemon = true) {
+        while (!serverSocket.isClosed) {
+            try {
+                serverSocket.accept().use { handle(it) }
+            } catch (_: Exception) {
+                return@thread
+            }
+        }
+    }
+
+    override fun close() {
+        runCatching { serverSocket.close() }
+        worker.join(2_000)
+    }
+
+    private fun handle(socket: Socket) {
+        val input = BufferedInputStream(socket.getInputStream())
+        val requestLine = readLine(input) ?: return
+        if (!requestLine.startsWith("POST ")) {
+            respond(socket.getOutputStream(), "{}")
+            return
+        }
+        var contentLength = 0
+        var authorization: String? = null
+        while (true) {
+            val line = readLine(input) ?: break
+            if (line.isEmpty()) break
+            val separator = line.indexOf(':')
+            if (separator <= 0) continue
+            val name = line.substring(0, separator).trim().lowercase()
+            val value = line.substring(separator + 1).trim()
+            when (name) {
+                "content-length" -> contentLength = value.toIntOrNull() ?: 0
+                "authorization" -> authorization = value
+            }
+        }
+        val buffer = ByteArray(contentLength)
+        var read = 0
+        while (read < contentLength) {
+            val count = input.read(buffer, read, contentLength - read)
+            if (count <= 0) break
+            read += count
+        }
+        val body = JsonParser.parseString(String(buffer, 0, read, Charsets.UTF_8)).asJsonObject
+        val id = body.get("model").asString
+        val hasTools = (body.getAsJsonArray("tools")?.size() ?: 0) > 0
+        requests.add(Triple(id, authorization, hasTools))
+        val content = if (id == "manual-text" && body.isPurifyReviewRequest()) {
+            """{"additional":[]}"""
+        } else if (id == "manual-text") {
+            """{"rules":[{"type":"ad","id":2,"old":"本书由某小说群整理，请下载后删除。","new":""}]}"""
+        } else {
+            "| 姓名 | 人物介绍 |\n| --- | --- |\n| 阿雪 | 阿雪住在山脚。 |"
+        }
+        val message = JsonObject().apply {
+            addProperty("role", "assistant")
+            addProperty("content", content)
+        }
+        val choice = JsonObject().apply {
+            add("message", message)
+            addProperty("finish_reason", "stop")
+        }
+        val payload = JsonObject().apply {
+            addProperty("model", id)
+            add("choices", JsonArray().apply { add(choice) })
+        }.toString()
+        respond(socket.getOutputStream(), payload)
+    }
+
+    private fun respond(output: OutputStream, payload: String) {
+        val bytes = payload.toByteArray()
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/json\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray()
+        output.write(header)
+        output.write(bytes)
+        output.flush()
+    }
+
+    private fun readLine(input: BufferedInputStream): String? {
+        val builder = StringBuilder()
+        while (true) {
+            val value = input.read()
+            if (value < 0) return if (builder.isEmpty()) null else builder.toString()
+            if (value == '\n'.code) return builder.toString().trimEnd('\r')
+            builder.append(value.toChar())
+            if (builder.length > 8_192) return builder.toString()
         }
     }
 }
